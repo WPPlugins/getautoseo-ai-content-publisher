@@ -1,0 +1,244 @@
+=== GetAutoSEO AI Tool ===
+Contributors: autoseoai
+Tags: seo, ai, content, automation, articles
+Requires at least: 5.0
+Tested up to: 6.9
+Requires PHP: 7.4
+Stable tag: 1.3.11
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+
+Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles and publish directly to WordPress.
+
+== Description ==
+
+GetAutoSEO AI Tool is a comprehensive WordPress plugin that seamlessly integrates with the AutoSEO platform to automate your content creation and publishing workflow. Generate high-quality, SEO-optimized articles and publish them directly to your WordPress site.
+
+= Features =
+
+* **AI-Powered Content Generation** - Generate SEO-optimized articles using advanced AI technology
+* **Automatic Publishing** - Set up automatic publishing or manual review workflows
+* **Keyword Optimization** - Include target keywords and optimize for search engines
+* **Content Scheduling** - Schedule articles for future publication
+* **Bulk Operations** - Manage multiple articles with bulk actions
+* **Real-time Sync** - Sync articles from AutoSEO platform instantly
+* **Category Management** - Automatically assign categories and tags
+* **Author Assignment** - Set default authors for published content
+
+= How It Works =
+
+1. Install and activate the GetAutoSEO AI Tool plugin
+2. Enter your AutoSEO API key from your account
+3. Configure publishing settings (category, author, etc.)
+4. Sync articles from your AutoSEO account
+5. Articles are automatically published to your WordPress site
+
+= Service Integration =
+
+This plugin connects to the AutoSEO service (a third-party SaaS platform) to:
+* Sync AI-generated articles to your WordPress site
+* Retrieve article content, keywords, and metadata
+* Manage your content publishing workflow
+
+An AutoSEO account and active subscription are required to use this plugin. By using this plugin, you agree to the AutoSEO Terms of Service and Privacy Policy available at getautoseo.com.
+
+= Privacy & Data =
+
+This plugin communicates with the AutoSEO API to sync content. The following data is transmitted:
+* Your API key (for authentication)
+* WordPress site URL (for verification)
+* Article metadata (when syncing)
+
+No user data or visitor information is tracked or transmitted without your explicit consent.
+
+== Installation ==
+
+= Automatic Installation =
+
+1. Log in to your WordPress admin panel
+2. Navigate to **Plugins > Add New**
+3. Search for "GetAutoSEO"
+4. Click **Install Now** and then **Activate**
+
+= Manual Installation =
+
+1. Download the plugin ZIP file
+2. Log in to your WordPress admin panel
+3. Navigate to **Plugins > Add New > Upload Plugin**
+4. Upload the ZIP file and click **Install Now**
+5. Click **Activate Plugin**
+
+= Configuration =
+
+1. After activation, go to **AutoSEO > Settings**
+2. Enter your AutoSEO API key (get this from your AutoSEO dashboard)
+3. Configure publishing settings (category, author)
+4. Click **Save Settings**
+5. Go to **AutoSEO > Dashboard** and click **Sync Articles**
+
+== Frequently Asked Questions ==
+
+= Do I need an AutoSEO account to use this plugin? =
+
+Yes, you need an active AutoSEO account with an API key. Visit getautoseo.com to sign up.
+
+= How do I get my API key? =
+
+Log in to your AutoSEO dashboard and navigate to Settings > API Keys to generate your key.
+
+= Can I edit synced articles in WordPress? =
+
+Articles synced from AutoSEO are managed on the AutoSEO platform. To edit them, make changes in your AutoSEO dashboard and re-sync.
+
+= How often do articles sync? =
+
+Articles sync when you click the "Sync Articles" button. You can also configure automatic syncing based on your needs.
+
+= What happens if I deactivate the plugin? =
+
+Already published articles will remain on your site. Synced but unpublished articles will stay in your database. If you uninstall the plugin, all GetAutoSEO data will be removed.
+
+= Is my content secure? =
+
+Yes, all communication with the AutoSEO API uses secure HTTPS connections and authentication tokens.
+
+== Screenshots ==
+
+1. GetAutoSEO Dashboard - Overview of your synced articles
+2. Settings Page - Configure API key and publishing options
+3. Articles List - Manage and publish your content
+4. Article Preview - Review content before publishing
+
+== Changelog ==
+
+= 1.3.11 =
+* Minor stability improvements
+* Compatibility updates
+
+= 1.3.10 =
+* Bug fixes and improvements
+
+= 1.3.9 =
+* FIXED: Added phpcs:ignore comments for all $wpdb queries with interpolated table names
+* FIXED: All database queries now properly documented for WordPress coding standards
+* Comprehensive WordPress Plugin Check compliance improvements
+
+= 1.3.8 =
+* FIXED: Added translators comments for all translatable strings with placeholders
+* FIXED: Use ordered placeholders (%1$s, %2$s) for multi-placeholder strings
+* FIXED: Use wp_parse_url() instead of parse_url() for WordPress compatibility
+* FIXED: Use wp_delete_file() instead of unlink() for proper file deletion
+* Added phpcs:ignore comments for intentional code patterns
+* WordPress coding standards compliance improvements
+
+= 1.3.7 =
+* FIXED: Replaced deprecated get_page_by_title() with WP_Query for WordPress 6.2+ compatibility
+* FIXED: Improved SQL query security in admin class with proper prepared statements
+* Updated tested up to WordPress 6.9
+
+= 1.3.1 =
+* FIXED: Article content updates now properly sync to WordPress (e.g., when backlinks are inserted)
+* Plugin now automatically updates existing WordPress posts when article content changes
+* Enhanced publisher to handle both new articles and updates to existing posts
+* Improved sync behavior to seamlessly handle article modifications
+* Better logging for update operations
+
+= 1.2.8 =
+* NEW: Smart duplicate prevention - automatically detects and prevents duplicate articles on first sync
+* Checks for existing WordPress posts with exact same title before publishing
+* Links existing posts to AutoSEO records instead of creating duplicates
+* Perfect for plugin reinstallations - no more duplicate content!
+* Enhanced logging for duplicate prevention actions
+* Improved article tracking with 'linked' status for existing posts
+
+= 1.2.4 =
+* Fixed contributor username to autoseoai for WordPress.org compliance
+* Removed inline CSS style tag from email templates (moved to inline attributes)
+* Improved security: removed redirect-based edit protection function as recommended
+* Enhanced security: simplified admin notice system to avoid GET parameter dependencies
+* Fixed escaping of PHP_VERSION output in settings page
+* WordPress.org plugin review compliance improvements
+
+= 1.2.3 =
+* Fixed CSS loading issues by moving all styles to external admin.css file
+* Removed inline CSS from dashboard template
+* Improved plugin performance and caching compatibility
+
+= 1.2.2 =
+* Redesigned Quick Actions section with modern card-based layout
+* Enhanced API Configuration settings page with gradient header
+* Updated Publishing Settings tab with consistent design
+* Added help sections with documentation and support links
+* Improved responsive design for mobile devices
+
+= 1.2.0 =
+* Added published URL tracking for articles
+* Plugin now sends actual WordPress permalink back to AutoSEO system
+* Improved backlink target URL accuracy
+* Enhanced article tracking and management
+* Better integration with AutoSEO backlink exchange system
+
+= 1.1.7 =
+* Renamed plugin folder to getautoseo-ai-content-publisher
+* Updated text domain to getautoseo-ai-content-publisher
+* Improved plugin slug for better clarity
+* All text domain references updated consistently
+
+= 1.1.6 =
+* Fixed text domain to match plugin folder name (getautoseo-ai-content-publisher)
+* Fixed AutoSEO article identification on posts list page
+* Added rocket emoji icon for AutoSEO articles
+* Improved visual styling for managed articles
+* WordPress.org compliance improvements
+
+= 1.1.5 =
+* Renamed plugin to GetAutoSEO AI Tool for trademark compliance
+* Updated text domain to getautoseo-ai-tool
+* Implemented nonce verification for all AJAX requests
+* Converted inline styles/scripts to wp_enqueue functions
+* Enhanced security and WordPress.org compliance
+* Bug fixes and performance improvements
+
+= 1.0.8 =
+* WordPress.org submission preparation
+* Removed external CDN dependencies
+* Improved inline styling for content
+* Enhanced admin interface
+* Bug fixes and performance improvements
+
+= 1.0.0 =
+* Initial release
+* Basic article sync and publishing
+* Admin dashboard and settings
+* Bulk operations support
+* Category and author management
+* Internationalization support
+
+== Upgrade Notice ==
+
+= 1.2.0 =
+Improved article URL tracking and backlink system integration. Recommended update for better article management.
+
+= 1.1.7 =
+Plugin folder and text domain renamed for better clarity. Recommended update for WordPress.org compliance.
+
+= 1.1.6 =
+Text domain fix and article identification improvements. Recommended update for WordPress.org compliance.
+
+= 1.1.5 =
+Important security and compliance updates. Plugin renamed to GetAutoSEO AI Tool. Recommended update for all users.
+
+= 1.0.8 =
+This version includes important updates for WordPress.org compliance and improved performance.
+
+== Third-Party Service ==
+
+This plugin relies on the AutoSEO service (https://getautoseo.com) to function:
+
+* **Service Purpose**: AI-powered content generation and management
+* **Data Transmitted**: API key, site URL, article metadata
+* **Terms of Service**: Available at getautoseo.com/terms
+* **Privacy Policy**: Available at getautoseo.com/privacy
+
+The service is essential for the plugin's core functionality. Without an AutoSEO account, the plugin cannot operate.
+

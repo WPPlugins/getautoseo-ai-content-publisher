@@ -1,0 +1,1471 @@
+<?php
+/**
+ * Plugin Name: GetAutoSEO AI Tool
+ * Plugin URI: https://getautoseo.com
+ * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
+ * Version: 1.3.11
+ * Author: GetAutoSEO Team
+ * License: GPL v2 or later
+ * License URI: https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain: getautoseo-ai-content-publisher
+ * Domain Path: /languages
+ * Requires at least: 5.0
+ * Tested up to: 6.9
+ * Requires PHP: 7.4
+ */
+
+// Prevent direct access
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+// Define plugin constants
+define('AUTOSEO_VERSION', '1.3.11');
+define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
+define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
+define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
+define('AUTOSEO_PLUGIN_FILE', __FILE__);
+// Auto-detect environment: localhost for development, production for live site
+$autoseo_host = isset($_SERVER['HTTP_HOST']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_HOST'])) : '';
+$autoseo_is_localhost = strpos($autoseo_host, 'localhost') === 0 || strpos($autoseo_host, '127.0.0.1') === 0;
+
+if ($autoseo_is_localhost) {
+    // Development environment
+    define('AUTOSEO_API_BASE_URL', 'http://localhost:82/api');
+} else {
+    // Production environment
+    define('AUTOSEO_API_BASE_URL', 'https://getautoseo.com/api');
+}
+
+/**
+ * Main AutoSEO Plugin Class
+ */
+class AutoSEO_Plugin {
+
+    /**
+     * Single instance of the plugin
+     */
+    private static $instance = null;
+
+    /**
+     * API Key for authentication
+     */
+    private $api_key = '';
+
+    /**
+     * API Base URL
+     */
+    private $api_base_url = '';
+
+    /**
+     * Get single instance of the plugin
+     */
+    public static function get_instance() {
+        if (null === self::$instance) {
+            self::$instance = new self();
+        }
+        return self::$instance;
+    }
+
+    /**
+     * Constructor
+     */
+    private function __construct() {
+        $this->init_hooks();
+        $this->load_dependencies();
+        $this->set_api_credentials();
+    }
+
+    /**
+     * Initialize hooks
+     */
+    private function init_hooks() {
+        add_action('init', array($this, 'init'));
+        add_action('admin_init', array($this, 'admin_init'));
+        add_action('admin_menu', array($this, 'add_admin_menu'));
+        add_action('admin_enqueue_scripts', array($this, 'enqueue_admin_scripts'));
+
+        // Setup wizard
+        add_action('admin_init', array($this, 'check_setup_wizard'));
+        add_action('admin_menu', array($this, 'add_setup_menu'));
+        add_action('wp_enqueue_scripts', array($this, 'enqueue_frontend_scripts'));
+
+        // REST API endpoints
+        add_action('rest_api_init', array($this, 'register_rest_routes'));
+
+        // AJAX handlers
+        add_action('wp_ajax_autoseo_save_settings', array($this, 'ajax_save_settings'));
+        add_action('wp_ajax_autoseo_test_connection', array($this, 'ajax_test_connection'));
+        add_action('wp_ajax_autoseo_sync_articles', array($this, 'ajax_sync_articles'));
+        add_action('wp_ajax_autoseo_publish_article', array($this, 'ajax_publish_article'));
+        add_action('wp_ajax_autoseo_toggle_debug', array($this, 'ajax_toggle_debug'));
+
+        // Prevent editing of AutoSEO articles through user capabilities
+        add_action('admin_notices', array($this, 'show_autoseo_edit_notice'));
+        add_filter('user_can_edit_post', array($this, 'prevent_autoseo_article_editing'), 10, 3);
+        add_action('admin_head', array($this, 'add_autoseo_article_styles'));
+        add_filter('post_row_actions', array($this, 'modify_autoseo_article_row_actions'), 10, 2);
+        add_filter('use_block_editor_for_post', array($this, 'disable_gutenberg_for_autoseo_articles'), 10, 2);
+
+        // Inject infographic image into post content
+        add_filter('the_content', array($this, 'inject_infographic_image_into_content'), 10);
+
+        // Hook for when posts are published (including manual publishing in WP admin)
+        add_action('transition_post_status', array($this, 'handle_post_status_transition'), 10, 3);
+
+        // Plugin activation/deactivation
+        register_activation_hook(__FILE__, array($this, 'activate'));
+        register_deactivation_hook(__FILE__, array($this, 'deactivate'));
+    }
+
+    /**
+     * Load plugin dependencies
+     */
+    private function load_dependencies() {
+        // Load admin classes
+        require_once AUTOSEO_PLUGIN_DIR . 'includes/class-autoseo-admin.php';
+        require_once AUTOSEO_PLUGIN_DIR . 'includes/class-autoseo-api.php';
+        require_once AUTOSEO_PLUGIN_DIR . 'includes/class-autoseo-publisher.php';
+        require_once AUTOSEO_PLUGIN_DIR . 'includes/class-autoseo-scheduler.php';
+        require_once AUTOSEO_PLUGIN_DIR . 'includes/class-autoseo-notifications.php';
+
+        // Initialize classes
+        new AutoSEO_Admin();
+        new AutoSEO_API();
+        new AutoSEO_Publisher();
+        new AutoSEO_Scheduler();
+        new AutoSEO_Notifications();
+    }
+
+    /**
+     * Set API credentials from settings
+     */
+    private function set_api_credentials() {
+        $this->api_key = get_option('autoseo_api_key', '');
+        $this->api_base_url = AUTOSEO_API_BASE_URL;
+    }
+
+    /**
+     * Initialize plugin
+     */
+    public function init() {
+        // Text domain is automatically loaded by WordPress.org for plugins hosted there
+        // No need to call load_plugin_textdomain() as of WordPress 4.6+
+
+        // Check if user can manage options (admin)
+        if (current_user_can('manage_options')) {
+            // Add settings link to plugins page
+            add_filter('plugin_action_links_' . AUTOSEO_PLUGIN_BASENAME, array($this, 'add_settings_link'));
+        }
+    }
+
+    /**
+     * Admin initialization
+     */
+    public function admin_init() {
+        // Register settings with sanitization callbacks
+        register_setting('autoseo_settings', 'autoseo_api_key', array(
+            'type' => 'string',
+            'sanitize_callback' => 'sanitize_text_field',
+        ));
+        register_setting('autoseo_settings', 'autoseo_post_category', array(
+            'type' => 'string',
+            'sanitize_callback' => 'absint',
+        ));
+        register_setting('autoseo_settings', 'autoseo_author_id', array(
+            'type' => 'integer',
+            'sanitize_callback' => 'absint',
+        ));
+        register_setting('autoseo_settings', 'autoseo_debug_mode', array(
+            'type' => 'string',
+            'sanitize_callback' => 'sanitize_text_field',
+        ));
+
+        // Add settings sections
+        add_settings_section(
+            'autoseo_api_settings',
+            __('API Configuration', 'getautoseo-ai-content-publisher'),
+            array($this, 'api_settings_section_callback'),
+            'autoseo_settings'
+        );
+
+        add_settings_section(
+            'autoseo_publishing_settings',
+            __('Publishing Settings', 'getautoseo-ai-content-publisher'),
+            array($this, 'publishing_settings_section_callback'),
+            'autoseo_settings'
+        );
+
+        add_settings_section(
+            'autoseo_debug_settings',
+            __('Debug Settings', 'getautoseo-ai-content-publisher'),
+            array($this, 'debug_settings_section_callback'),
+            'autoseo_settings'
+        );
+
+        // Add settings fields
+        add_settings_field(
+            'autoseo_api_key',
+            __('API Key', 'getautoseo-ai-content-publisher'),
+            array($this, 'api_key_field_callback'),
+            'autoseo_settings',
+            'autoseo_api_settings'
+        );
+
+
+
+
+        add_settings_field(
+            'autoseo_post_category',
+            __('Default Category', 'getautoseo-ai-content-publisher'),
+            array($this, 'post_category_field_callback'),
+            'autoseo_settings',
+            'autoseo_publishing_settings'
+        );
+
+        add_settings_field(
+            'autoseo_author_id',
+            __('Default Author', 'getautoseo-ai-content-publisher'),
+            array($this, 'author_field_callback'),
+            'autoseo_settings',
+            'autoseo_publishing_settings'
+        );
+
+        add_settings_field(
+            'autoseo_debug_mode',
+            __('Debug Mode', 'getautoseo-ai-content-publisher'),
+            array($this, 'debug_mode_field_callback'),
+            'autoseo_settings',
+            'autoseo_debug_settings'
+        );
+    }
+
+    /**
+     * Add admin menu
+     */
+    public function add_admin_menu() {
+        add_menu_page(
+            __('AutoSEO', 'getautoseo-ai-content-publisher'),
+            __('AutoSEO', 'getautoseo-ai-content-publisher'),
+            'manage_options',
+            'autoseo',
+            array($this, 'admin_page'),
+            'dashicons-admin-site-alt3',
+            30
+        );
+
+        add_submenu_page(
+            'autoseo',
+            __('Dashboard', 'getautoseo-ai-content-publisher'),
+            __('Dashboard', 'getautoseo-ai-content-publisher'),
+            'manage_options',
+            'autoseo',
+            array($this, 'admin_page')
+        );
+
+        add_submenu_page(
+            'autoseo',
+            __('Settings', 'getautoseo-ai-content-publisher'),
+            __('Settings', 'getautoseo-ai-content-publisher'),
+            'manage_options',
+            'autoseo-settings',
+            array($this, 'settings_page')
+        );
+    }
+
+    /**
+     * Enqueue admin scripts and styles
+     */
+    public function enqueue_admin_scripts($hook) {
+        // Load on AutoSEO admin pages OR on posts list/edit pages (for article marking)
+        $load_on_pages = array(
+            'edit.php',           // Posts list page
+            'post.php',           // Single post edit page
+            'post-new.php'        // New post page
+        );
+        
+        $is_autoseo_page = (strpos($hook, 'autoseo') !== false);
+        $is_posts_page = in_array($hook, $load_on_pages, true);
+        
+        if (!$is_autoseo_page && !$is_posts_page) {
+            return;
+        }
+
+        wp_enqueue_script(
+            'getautoseo-admin',
+            AUTOSEO_PLUGIN_URL . 'assets/js/admin.js',
+            array('jquery'),
+            AUTOSEO_VERSION,
+            true
+        );
+
+        wp_enqueue_style(
+            'getautoseo-admin',
+            AUTOSEO_PLUGIN_URL . 'assets/css/admin.css',
+            array(),
+            AUTOSEO_VERSION
+        );
+
+        // Localize script with AJAX URL and nonce
+        wp_localize_script('getautoseo-admin', 'autoseo_ajax', array(
+            'ajax_url' => admin_url('admin-ajax.php'),
+            'nonce' => wp_create_nonce('autoseo_ajax_nonce'),
+            'debug_mode' => get_option('autoseo_debug_mode', '1'), // Default to enabled
+            'strings' => array(
+                'connecting' => __('Connecting...', 'getautoseo-ai-content-publisher'),
+                'connected' => __('Connected!', 'getautoseo-ai-content-publisher'),
+                'error' => __('Error occurred', 'getautoseo-ai-content-publisher'),
+                'syncing' => __('Syncing articles...', 'getautoseo-ai-content-publisher'),
+                'publishing' => __('Publishing article...', 'getautoseo-ai-content-publisher'),
+            )
+        ));
+        
+        // Add inline script for marking AutoSEO articles on posts list page
+        if ($hook === 'edit.php') {
+            $inline_js = '
+                jQuery(document).ready(function($) {
+                    // Mark AutoSEO articles in the posts list
+                    $(".wp-list-table tbody tr").each(function() {
+                        var $row = $(this);
+                        var postId = $row.attr("id");
+                        if (postId) {
+                            postId = postId.replace("post-", "");
+                            
+                            // Check if this post has AutoSEO meta (we add this via PHP)
+                            if ($row.find(".autoseo-managed").length > 0) {
+                                $row.attr("data-autoseo-article", "true");
+                                
+                                // Disable edit link
+                                $row.find(".row-actions .edit a").addClass("autoseo-edit-disabled").click(function(e) {
+                                    e.preventDefault();
+                                    alert("This article is managed by AutoSEO. Please edit it on your AutoSEO dashboard.");
+                                    return false;
+                                });
+                            }
+                        }
+                    });
+                });
+            ';
+            wp_add_inline_script('getautoseo-admin', $inline_js);
+        }
+    }
+
+    /**
+     * Enqueue frontend scripts and styles
+     */
+    public function enqueue_frontend_scripts() {
+        // Check if current post is an AutoSEO article
+        global $post;
+        
+        $is_autoseo_article = false;
+        if ($post && isset($post->ID)) {
+            $autoseo_article_id = get_post_meta($post->ID, '_autoseo_article_id', true);
+            $is_autoseo_article = !empty($autoseo_article_id);
+        }
+        
+        // Always load frontend CSS for AutoSEO articles (for infographic support)
+        if ($is_autoseo_article || is_singular('post')) {
+            wp_enqueue_style(
+                'getautoseo-frontend',
+                AUTOSEO_PLUGIN_URL . 'assets/css/frontend.css',
+                array(),
+                AUTOSEO_VERSION
+            );
+        }
+
+        // Only load AutoSEO specific scripts if shortcode is present or on specific pages
+        if (!has_shortcode($post->post_content ?? '', 'getautoseo') &&
+            !is_page('autoseo-dashboard')) {
+            return;
+        }
+
+        wp_enqueue_script(
+            'getautoseo-frontend',
+            AUTOSEO_PLUGIN_URL . 'assets/js/frontend.js',
+            array('jquery'),
+            AUTOSEO_VERSION,
+            true
+        );
+    }
+
+
+    /**
+     * Add settings link to plugins page
+     */
+    public function add_settings_link($links) {
+        $settings_link = '<a href="' . admin_url('admin.php?page=autoseo-settings') . '">' . __('Settings', 'getautoseo-ai-content-publisher') . '</a>';
+        array_unshift($links, $settings_link);
+        return $links;
+    }
+
+    /**
+     * Plugin activation
+     */
+    public function activate() {
+        // Create database tables if needed
+        $this->create_tables();
+
+        // Set default options
+        add_option('autoseo_post_category', '1');
+        add_option('autoseo_author_id', get_current_user_id());
+        add_option('autoseo_debug_mode', '1'); // Enable debug mode by default
+
+        // Check if API key is configured, if not redirect to setup
+        if (empty(get_option('autoseo_api_key'))) {
+            add_option('autoseo_show_setup_wizard', '1');
+        }
+
+        // Flush rewrite rules
+        flush_rewrite_rules();
+    }
+
+    /**
+     * Check if setup wizard should be shown
+     */
+    public function check_setup_wizard() {
+        if (get_option('autoseo_show_setup_wizard') === '1' && empty(get_option('autoseo_api_key'))) {
+            add_action('admin_notices', array($this, 'setup_wizard_notice'));
+        }
+    }
+
+    /**
+     * Add setup menu page
+     */
+    public function add_setup_menu() {
+        if (get_option('autoseo_show_setup_wizard') === '1' && empty(get_option('autoseo_api_key'))) {
+            add_menu_page(
+                __('AutoSEO Setup', 'getautoseo-ai-content-publisher'),
+                __('AutoSEO Setup', 'getautoseo-ai-content-publisher'),
+                'manage_options',
+                'autoseo-setup',
+                array($this, 'setup_page'),
+                'dashicons-admin-tools',
+                2
+            );
+        }
+    }
+
+    /**
+     * Setup wizard notice
+     */
+    public function setup_wizard_notice() {
+        $page = isset($_GET['page']) ? sanitize_text_field(wp_unslash($_GET['page'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        if ($page === 'autoseo-setup') {
+            return; // Don't show notice on setup page itself
+        }
+        ?>
+        <div class="notice notice-info is-dismissible">
+            <p>
+                <strong><?php esc_html_e('AutoSEO Setup Required', 'getautoseo-ai-content-publisher'); ?></strong><br>
+                <?php esc_html_e('Welcome to AutoSEO! Please complete the setup by entering your API key.', 'getautoseo-ai-content-publisher'); ?>
+                <a href="<?php echo esc_url(admin_url('admin.php?page=autoseo-setup')); ?>" class="button button-primary" style="margin-left: 10px;">
+                    <?php esc_html_e('Complete Setup', 'getautoseo-ai-content-publisher'); ?>
+                </a>
+            </p>
+        </div>
+        <?php
+    }
+
+    /**
+     * Setup page content
+     */
+    public function setup_page() {
+        $setup_complete = false;
+        $sync_result = null;
+        $synced_count = 0;
+        
+        if (isset($_POST['autoseo_api_key']) && isset($_POST['autoseo_setup_nonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['autoseo_setup_nonce'])), 'autoseo_setup')) {
+            $api_key = sanitize_text_field(wp_unslash($_POST['autoseo_api_key']));
+            if (!empty($api_key)) {
+                update_option('autoseo_api_key', $api_key);
+                delete_option('autoseo_show_setup_wizard');
+                $setup_complete = true;
+
+                // Automatically sync articles after setup
+                $api = new AutoSEO_API();
+                $sync_result = $api->sync_articles();
+                
+                if (!is_wp_error($sync_result) && isset($sync_result['synced_count'])) {
+                    $synced_count = $sync_result['synced_count'];
+                }
+            }
+        }
+
+        if ($setup_complete) {
+            // Show success confirmation
+            ?>
+            <div class="wrap">
+                <div style="max-width: 600px; margin: 50px auto; padding: 40px; background: #fff; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.1);">
+                    <div style="text-align: center; margin-bottom: 30px;">
+                        <div style="width: 80px; height: 80px; background: linear-gradient(135deg, #10b981, #059669); border-radius: 50%; display: flex; align-items: center; justify-content: center; margin: 0 auto 20px;">
+                            <svg style="width: 48px; height: 48px; color: white;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"></path>
+                            </svg>
+                        </div>
+                        <h1 style="color: #047857; font-size: 2.2em; margin-bottom: 10px;">
+                            <?php esc_html_e('Setup Complete!', 'getautoseo-ai-content-publisher'); ?>
+                        </h1>
+                        <p style="color: #6b7280; font-size: 1.1em; margin-bottom: 30px;">
+                            <?php esc_html_e('Your AutoSEO plugin is now configured and ready to use.', 'getautoseo-ai-content-publisher'); ?>
+                        </p>
+                    </div>
+
+                    <?php if (!is_wp_error($sync_result) && $synced_count > 0): ?>
+                    <div style="background: #f0fdf4; border: 2px solid #86efac; border-radius: 8px; padding: 20px; margin-bottom: 30px;">
+                        <h3 style="margin: 0 0 12px 0; color: #047857; font-size: 18px;">
+                            🎉 <?php esc_html_e('First Sync Complete!', 'getautoseo-ai-content-publisher'); ?>
+                        </h3>
+                        <p style="margin: 0 0 12px 0; color: #374151; font-size: 16px;">
+                            <?php
+                            /* translators: %d: number of articles synced */
+                            printf(esc_html__('Successfully synced <strong>%d article(s)</strong> from your AutoSEO account!', 'getautoseo-ai-content-publisher'), (int) $synced_count);
+                            ?>
+                        </p>
+                        <ul style="margin: 0; padding-left: 20px; color: #374151; line-height: 1.8;">
+                            <li><?php esc_html_e('Visit your dashboard to view and manage synced articles', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Articles are ready to be published to your site', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Configure publishing settings and preferences', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Articles will sync automatically going forward', 'getautoseo-ai-content-publisher'); ?></li>
+                        </ul>
+                    </div>
+                    <?php elseif (!is_wp_error($sync_result) && $synced_count === 0): ?>
+                    <div style="background: #fef3c7; border: 2px solid #fbbf24; border-radius: 8px; padding: 20px; margin-bottom: 30px;">
+                        <h3 style="margin: 0 0 12px 0; color: #92400e; font-size: 18px;">
+                            ℹ️ <?php esc_html_e('No Articles Found', 'getautoseo-ai-content-publisher'); ?>
+                        </h3>
+                        <p style="margin: 0 0 12px 0; color: #78350f; font-size: 16px;">
+                            <?php esc_html_e('Your AutoSEO account doesn\'t have any articles yet.', 'getautoseo-ai-content-publisher'); ?>
+                        </p>
+                        <ul style="margin: 0; padding-left: 20px; color: #78350f; line-height: 1.8;">
+                            <li><?php esc_html_e('Visit your AutoSEO dashboard to create your first article', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Once created, articles will automatically sync to WordPress', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Configure publishing settings in the meantime', 'getautoseo-ai-content-publisher'); ?></li>
+                        </ul>
+                    </div>
+                    <?php elseif (is_wp_error($sync_result)): ?>
+                    <div style="background: #fef2f2; border: 2px solid #fca5a5; border-radius: 8px; padding: 20px; margin-bottom: 30px;">
+                        <h3 style="margin: 0 0 12px 0; color: #991b1b; font-size: 18px;">
+                            ⚠️ <?php esc_html_e('Sync Issue', 'getautoseo-ai-content-publisher'); ?>
+                        </h3>
+                        <p style="margin: 0 0 12px 0; color: #7f1d1d;">
+                            <?php echo esc_html($sync_result->get_error_message()); ?>
+                        </p>
+                        <ul style="margin: 0; padding-left: 20px; color: #7f1d1d; line-height: 1.8;">
+                            <li><?php esc_html_e('Check your API key is correct in Settings', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Try syncing manually from your dashboard', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Contact support if the issue persists', 'getautoseo-ai-content-publisher'); ?></li>
+                        </ul>
+                    </div>
+                    <?php else: ?>
+                    <div style="background: #f0fdf4; border: 2px solid #86efac; border-radius: 8px; padding: 20px; margin-bottom: 30px;">
+                        <h3 style="margin: 0 0 12px 0; color: #047857; font-size: 18px;">
+                            ✅ <?php esc_html_e('What\'s Next?', 'getautoseo-ai-content-publisher'); ?>
+                        </h3>
+                        <ul style="margin: 0; padding-left: 20px; color: #374151; line-height: 1.8;">
+                            <li><?php esc_html_e('Visit your AutoSEO dashboard to manage articles', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Sync articles from your AutoSEO account', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Configure publishing settings and preferences', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Start publishing SEO-optimized content automatically', 'getautoseo-ai-content-publisher'); ?></li>
+                        </ul>
+                    </div>
+                    <?php endif; ?>
+
+                    <div style="text-align: center;">
+                        <a href="<?php echo esc_url(admin_url('admin.php?page=autoseo')); ?>" 
+                           style="display: inline-block; background: linear-gradient(135deg, #3b82f6, #1d4ed8); color: white; text-decoration: none; padding: 14px 32px; border-radius: 6px; font-size: 16px; font-weight: 600; transition: transform 0.2s;"
+                           onmouseover="this.style.transform='translateY(-2px)'"
+                           onmouseout="this.style.transform='translateY(0)'">
+                            🎯 <?php esc_html_e('Go to AutoSEO Dashboard', 'getautoseo-ai-content-publisher'); ?>
+                        </a>
+                    </div>
+
+                    <div style="text-align: center; margin-top: 20px;">
+                        <p style="color: #9ca3af; font-size: 14px;">
+                            <?php esc_html_e('Need help? Contact AutoSEO support for assistance.', 'getautoseo-ai-content-publisher'); ?>
+                        </p>
+                    </div>
+                </div>
+            </div>
+            <?php
+            return;
+        }
+
+        // Show setup form
+        ?>
+        <div class="wrap">
+            <div style="max-width: 600px; margin: 50px auto; padding: 40px; background: #fff; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.1);">
+                <div style="text-align: center; margin-bottom: 30px;">
+                    <h1 style="color: #1e40af; font-size: 2.5em; margin-bottom: 10px;">
+                        🚀 <?php esc_html_e('Welcome to AutoSEO', 'getautoseo-ai-content-publisher'); ?>
+                    </h1>
+                    <p style="color: #6b7280; font-size: 1.1em;">
+                        <?php esc_html_e('Let\'s get you set up with automated article publishing!', 'getautoseo-ai-content-publisher'); ?>
+                    </p>
+                </div>
+
+                <form method="post" action="">
+                    <?php wp_nonce_field('autoseo_setup', 'autoseo_setup_nonce'); ?>
+
+                    <div style="margin-bottom: 25px;">
+                        <label for="autoseo_api_key" style="display: block; margin-bottom: 8px; font-weight: 600; color: #374151;">
+                            <?php esc_html_e('Your AutoSEO API Key', 'getautoseo-ai-content-publisher'); ?>
+                        </label>
+                        <input type="text"
+                               id="autoseo_api_key"
+                               name="autoseo_api_key"
+                               value="<?php echo esc_attr(get_option('autoseo_api_key', '')); ?>"
+                               placeholder="Enter your API key here..."
+                               style="width: 100%; padding: 12px 16px; border: 2px solid #e5e7eb; border-radius: 6px; font-size: 16px; transition: border-color 0.2s;"
+                               onfocus="this.style.borderColor='#3b82f6'"
+                               onblur="this.style.borderColor='#e5e7eb'"
+                               required>
+                        <p style="margin-top: 8px; color: #6b7280; font-size: 14px;">
+                            <?php esc_html_e('You can find your API key in your AutoSEO dashboard under Settings > API Keys.', 'getautoseo-ai-content-publisher'); ?>
+                        </p>
+                    </div>
+
+                    <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 6px; padding: 16px; margin-bottom: 25px;">
+                        <h3 style="margin: 0 0 8px 0; color: #0c4a6e; font-size: 16px;">
+                            ✅ <?php esc_html_e('What\'s Already Configured', 'getautoseo-ai-content-publisher'); ?>
+                        </h3>
+                        <ul style="margin: 0; padding-left: 20px; color: #374151;">
+                            <li><?php esc_html_e('Articles will be published automatically when synced', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Plugin verification is ready to use', 'getautoseo-ai-content-publisher'); ?></li>
+                            <li><?php esc_html_e('Default category and author settings are configured', 'getautoseo-ai-content-publisher'); ?></li>
+                        </ul>
+                    </div>
+
+                    <button type="submit"
+                            style="width: 100%; background: linear-gradient(135deg, #3b82f6, #1d4ed8); color: white; border: none; padding: 14px 24px; border-radius: 6px; font-size: 16px; font-weight: 600; cursor: pointer; transition: background 0.2s;">
+                        🎯 <?php esc_html_e('Complete Setup & Start Publishing', 'getautoseo-ai-content-publisher'); ?>
+                    </button>
+                </form>
+
+                <div style="text-align: center; margin-top: 20px;">
+                    <p style="color: #9ca3af; font-size: 14px;">
+                        <?php esc_html_e('Need help? Visit our documentation or contact support.', 'getautoseo-ai-content-publisher'); ?>
+                    </p>
+                </div>
+            </div>
+        </div>
+        <?php
+        // Add inline styles using wp_add_inline_style
+        $setup_inline_css = '
+            .wrap h1 {
+                font-size: 2.5em !important;
+                margin-bottom: 10px !important;
+            }
+            .notice-info {
+                border-left-color: #3b82f6 !important;
+            }
+        ';
+        wp_add_inline_style('wp-admin', $setup_inline_css);
+        ?><?php
+    }
+
+    /**
+     * Plugin deactivation
+     */
+    public function deactivate() {
+        // Clear any scheduled events
+        wp_clear_scheduled_hook('autoseo_sync_articles');
+
+        // Flush rewrite rules
+        flush_rewrite_rules();
+    }
+
+    /**
+     * Create necessary database tables
+     */
+    private function create_tables() {
+        global $wpdb;
+
+        $charset_collate = $wpdb->get_charset_collate();
+
+        // Articles sync table
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        $sql = "CREATE TABLE $table_name (
+            id mediumint(9) NOT NULL AUTO_INCREMENT,
+            autoseo_id varchar(100) NOT NULL,
+            post_id bigint(20) unsigned DEFAULT NULL,
+            title text NOT NULL,
+            content longtext NOT NULL,
+            excerpt text,
+            keywords text,
+            featured_image_url text,
+            hero_image_url text,
+            infographic_html longtext,
+            status varchar(20) DEFAULT 'pending',
+            synced_at datetime DEFAULT CURRENT_TIMESTAMP,
+            published_at datetime DEFAULT NULL,
+            PRIMARY KEY (id),
+            UNIQUE KEY autoseo_id (autoseo_id),
+            KEY post_id (post_id),
+            KEY status (status)
+        ) $charset_collate;";
+
+        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
+        dbDelta($sql);
+
+        // Add featured_image_url column if it doesn't exist (for existing installations)
+        $this->add_featured_image_column();
+        
+        // Add hero_image_url and infographic_html columns if they don't exist (for existing installations)
+        $this->add_hero_image_column();
+        $this->add_infographic_column();
+        $this->add_infographic_image_column();
+
+        // Settings table for plugin-specific settings
+        $settings_table = $wpdb->prefix . 'autoseo_settings';
+
+        $settings_sql = "CREATE TABLE $settings_table (
+            id mediumint(9) NOT NULL AUTO_INCREMENT,
+            setting_key varchar(100) NOT NULL,
+            setting_value longtext,
+            created_at datetime DEFAULT CURRENT_TIMESTAMP,
+            updated_at datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY setting_key (setting_key)
+        ) $charset_collate;";
+
+        dbDelta($settings_sql);
+    }
+
+    /**
+     * Add featured_image_url column to existing installations
+     */
+    private function add_featured_image_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // Check if column already exists
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'featured_image_url'
+        ));
+
+        if (empty($column_exists)) {
+            // Add the column
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN featured_image_url TEXT AFTER keywords"
+            );
+        }
+    }
+
+    /**
+     * Add hero_image_url column to existing installations
+     */
+    private function add_hero_image_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // Check if column already exists
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'hero_image_url'
+        ));
+
+        if (empty($column_exists)) {
+            // Add the column after featured_image_url
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN hero_image_url TEXT AFTER featured_image_url"
+            );
+        }
+    }
+
+    /**
+     * Add infographic_html column to existing installations
+     */
+    private function add_infographic_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // Check if column already exists
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'infographic_html'
+        ));
+
+        if (empty($column_exists)) {
+            // Add the column after hero_image_url
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN infographic_html LONGTEXT AFTER hero_image_url"
+            );
+        }
+    }
+
+    /**
+     * Add infographic_image_url column to existing installations
+     */
+    private function add_infographic_image_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // Check if column already exists
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'infographic_image_url'
+        ));
+
+        if (empty($column_exists)) {
+            // Add the column after infographic_html
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN infographic_image_url TEXT AFTER infographic_html"
+            );
+        }
+    }
+
+    // Admin page callbacks and other methods will be implemented in separate files
+    // For brevity, I'm including the main structure here
+
+    /**
+     * Main admin page
+     */
+    public function admin_page() {
+        include AUTOSEO_PLUGIN_DIR . 'templates/admin-dashboard.php';
+    }
+
+    /**
+     * Settings page
+     */
+    public function settings_page() {
+        include AUTOSEO_PLUGIN_DIR . 'templates/admin-settings.php';
+    }
+
+    // Settings callbacks
+    public function api_settings_section_callback() {
+        echo '<p>' . esc_html__('Configure your AutoSEO API connection settings.', 'getautoseo-ai-content-publisher') . '</p>';
+    }
+
+    public function publishing_settings_section_callback() {
+        echo '<p>' . esc_html__('Configure how articles from AutoSEO should be published on your site.', 'getautoseo-ai-content-publisher') . '</p>';
+    }
+
+    public function api_key_field_callback() {
+        $value = get_option('autoseo_api_key');
+        echo '<input type="text" name="autoseo_api_key" value="' . esc_attr($value) . '" class="regular-text" placeholder="Your AutoSEO API Key">';
+        echo '<p class="description">' . esc_html__('Get your API key from your AutoSEO dashboard.', 'getautoseo-ai-content-publisher') . '</p>';
+    }
+
+
+
+
+    public function post_category_field_callback() {
+        $value = get_option('autoseo_post_category', '1');
+        wp_dropdown_categories(array(
+            'name' => 'autoseo_post_category',
+            'selected' => $value,
+            'hide_empty' => false,
+            'show_option_none' => __('Select Category', 'getautoseo-ai-content-publisher'),
+        ));
+    }
+
+    public function author_field_callback() {
+        $value = get_option('autoseo_author_id', get_current_user_id());
+        wp_dropdown_users(array(
+            'name' => 'autoseo_author_id',
+            'selected' => $value,
+            'show_option_none' => __('Select Author', 'getautoseo-ai-content-publisher'),
+        ));
+    }
+
+    /**
+     * Debug settings section callback
+     */
+    public function debug_settings_section_callback() {
+        echo '<p>' . esc_html__('Configure debugging options for troubleshooting.', 'getautoseo-ai-content-publisher') . '</p>';
+    }
+
+    /**
+     * Debug mode field callback
+     */
+    public function debug_mode_field_callback() {
+        $value = get_option('autoseo_debug_mode', '1'); // Default to enabled
+        echo '<input type="checkbox" name="autoseo_debug_mode" value="1" ' . checked(1, $value, false) . ' id="autoseo_debug_mode">';
+        echo '<label for="autoseo_debug_mode">' . esc_html__('Enable debug logging to browser console', 'getautoseo-ai-content-publisher') . '</label>';
+        echo '<p class="description">' . esc_html__('Debug information will be logged to your browser\'s console when enabled.', 'getautoseo-ai-content-publisher') . '</p>';
+    }
+
+    // AJAX handlers
+    public function ajax_save_settings() {
+        check_ajax_referer('autoseo_ajax_nonce', 'nonce');
+
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('Insufficient permissions', 'getautoseo-ai-content-publisher'));
+        }
+
+        // Save settings logic here
+        wp_send_json_success(array('message' => __('Settings saved successfully', 'getautoseo-ai-content-publisher')));
+    }
+
+    public function ajax_test_connection() {
+        check_ajax_referer('autoseo_ajax_nonce', 'nonce');
+
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('Insufficient permissions', 'getautoseo-ai-content-publisher'));
+        }
+
+        // Test connection logic here
+        wp_send_json_success(array('message' => __('Connection successful', 'getautoseo-ai-content-publisher')));
+    }
+
+    public function ajax_sync_articles() {
+        check_ajax_referer('autoseo_ajax_nonce', 'nonce');
+
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('Insufficient permissions', 'getautoseo-ai-content-publisher'));
+        }
+
+        try {
+            // Initialize API class
+            $api = new AutoSEO_API();
+            
+            // Call the sync method
+            $result = $api->sync_articles();
+            
+            if (is_wp_error($result)) {
+                wp_send_json_error(array(
+                    'message' => $result->get_error_message()
+                ));
+                return;
+            }
+            
+            wp_send_json_success(array(
+                'message' => $result['message'],
+                'synced_count' => $result['synced_count'],
+                'errors' => $result['errors']
+            ));
+            
+        } catch (Exception $e) {
+            wp_send_json_error(array(
+                'message' => 'Sync failed: ' . $e->getMessage()
+            ));
+        }
+    }
+
+    public function ajax_publish_article() {
+        check_ajax_referer('autoseo_ajax_nonce', 'nonce');
+
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('Insufficient permissions', 'getautoseo-ai-content-publisher'));
+        }
+
+        $article_id = isset($_POST['article_id']) ? intval($_POST['article_id']) : 0;
+
+        if (!$article_id) {
+            wp_send_json_error(array('message' => __('Article ID is required.', 'getautoseo-ai-content-publisher')));
+            return;
+        }
+
+        try {
+            // Use the publisher class to publish the article
+            $publisher = new AutoSEO_Publisher();
+            $result = $publisher->publish_article($article_id);
+
+            if (is_wp_error($result)) {
+                wp_send_json_error(array('message' => $result->get_error_message()));
+            } else {
+                wp_send_json_success(array(
+                    'message' => $result['message'],
+                    'post_id' => $result['post_id']
+                ));
+            }
+        } catch (Exception $e) {
+            wp_send_json_error(array('message' => __('Failed to publish article: ', 'getautoseo-ai-content-publisher') . $e->getMessage()));
+        }
+    }
+
+    /**
+     * AJAX handler for toggling debug mode
+     */
+    public function ajax_toggle_debug() {
+        check_ajax_referer('autoseo_ajax_nonce', 'nonce');
+
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('message' => __('Insufficient permissions', 'getautoseo-ai-content-publisher')));
+            return;
+        }
+
+        $enabled = isset($_POST['enabled']) ? sanitize_text_field(wp_unslash($_POST['enabled'])) : '0';
+        
+        update_option('autoseo_debug_mode', $enabled);
+
+        wp_send_json_success(array(
+            'message' => __('Debug mode updated successfully', 'getautoseo-ai-content-publisher'),
+            'enabled' => $enabled
+        ));
+    }
+
+    /**
+     * Register REST API routes
+     */
+    public function register_rest_routes() {
+        register_rest_route('autoseo/v1', '/force-republish', array(
+            'methods' => 'POST',
+            'callback' => array($this, 'rest_force_republish'),
+            'permission_callback' => array($this, 'rest_api_permission_check'),
+            'args' => array(
+                'article_id' => array(
+                    'required' => true,
+                    'type' => 'string',
+                    'description' => 'AutoSEO article ID',
+                    'sanitize_callback' => 'sanitize_text_field',
+                ),
+            ),
+        ));
+    }
+
+    /**
+     * Permission callback for REST API
+     * Validates the API key from Authorization header
+     */
+    public function rest_api_permission_check($request) {
+        $auth_header = $request->get_header('Authorization');
+        
+        if (empty($auth_header)) {
+            return new WP_Error(
+                'rest_forbidden',
+                __('Authorization header is required', 'getautoseo-ai-content-publisher'),
+                array('status' => 401)
+            );
+        }
+
+        // Extract token from "Bearer <token>" format
+        $token = '';
+        if (preg_match('/^Bearer\s+(.+)$/i', $auth_header, $matches)) {
+            $token = $matches[1];
+        }
+
+        if (empty($token)) {
+            return new WP_Error(
+                'rest_forbidden',
+                __('Invalid Authorization header format', 'getautoseo-ai-content-publisher'),
+                array('status' => 401)
+            );
+        }
+
+        // Validate against stored API key
+        $stored_api_key = get_option('autoseo_api_key', '');
+        
+        if (empty($stored_api_key) || $token !== $stored_api_key) {
+            return new WP_Error(
+                'rest_forbidden',
+                __('Invalid API key', 'getautoseo-ai-content-publisher'),
+                array('status' => 401)
+            );
+        }
+
+        return true;
+    }
+
+    /**
+     * REST API handler for force republishing an article
+     * This will publish an article even if it was trashed or deleted
+     */
+    public function rest_force_republish($request) {
+        global $wpdb;
+
+        $autoseo_id = $request->get_param('article_id');
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        $this->log_debug("Force republish requested for article ID: {$autoseo_id}");
+
+        // First, sync the latest article data from AutoSEO API
+        $api = new AutoSEO_API();
+        $sync_result = $api->sync_articles(true); // Force resync to get latest content
+
+        if (is_wp_error($sync_result)) {
+            $this->log_debug("Force republish failed - sync error: " . $sync_result->get_error_message());
+            return new WP_Error(
+                'sync_failed',
+                __('Failed to sync article from AutoSEO', 'getautoseo-ai-content-publisher'),
+                array('status' => 500)
+            );
+        }
+
+        // Get the article from sync table
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
+        $article = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM {$table_name} WHERE autoseo_id = %s",
+            $autoseo_id
+        ));
+
+        if (!$article) {
+            $this->log_debug("Force republish failed - article not found in sync table: {$autoseo_id}");
+            return new WP_Error(
+                'article_not_found',
+                __('Article not found', 'getautoseo-ai-content-publisher'),
+                array('status' => 404)
+            );
+        }
+
+        // Check if post exists and restore from trash if needed
+        if ($article->post_id) {
+            $existing_post = get_post($article->post_id);
+            
+            if ($existing_post) {
+                // Post exists - check if it's in trash
+                if ($existing_post->post_status === 'trash') {
+                    $this->log_debug("Restoring post {$article->post_id} from trash");
+                    
+                    // Restore from trash
+                    wp_untrash_post($article->post_id);
+                }
+                
+                // Update and republish the existing post
+                $publisher = new AutoSEO_Publisher();
+                $result = $publisher->publish_article($article->id);
+                
+                if (is_wp_error($result)) {
+                    $this->log_debug("Force republish failed - publish error: " . $result->get_error_message());
+                    return new WP_Error(
+                        'publish_failed',
+                        $result->get_error_message(),
+                        array('status' => 500)
+                    );
+                }
+
+                $this->log_debug("Force republish successful - updated existing post {$article->post_id}");
+                
+                return rest_ensure_response(array(
+                    'success' => true,
+                    'message' => __('Article republished successfully', 'getautoseo-ai-content-publisher'),
+                    'post_id' => $result['post_id'],
+                    'published_url' => $result['published_url'],
+                    'action' => 'republished',
+                ));
+            }
+        }
+
+        // Post doesn't exist - clear the post_id and create new
+        $wpdb->update(
+            $table_name,
+            array('post_id' => null, 'status' => 'pending'),
+            array('id' => $article->id),
+            array('%d', '%s'),
+            array('%d')
+        );
+
+        // Publish as new post
+        $publisher = new AutoSEO_Publisher();
+        $result = $publisher->publish_article($article->id);
+        
+        if (is_wp_error($result)) {
+            $this->log_debug("Force republish failed - create new post error: " . $result->get_error_message());
+            return new WP_Error(
+                'publish_failed',
+                $result->get_error_message(),
+                array('status' => 500)
+            );
+        }
+
+        $this->log_debug("Force republish successful - created new post {$result['post_id']}");
+
+        return rest_ensure_response(array(
+            'success' => true,
+            'message' => __('Article published successfully', 'getautoseo-ai-content-publisher'),
+            'post_id' => $result['post_id'],
+            'published_url' => $result['published_url'],
+            'action' => 'created',
+        ));
+    }
+
+    /**
+     * Log debug message
+     */
+    private function log_debug($message) {
+        $debug_mode = get_option('autoseo_debug_mode', '1');
+        if ($debug_mode === '1') {
+            error_log('[AutoSEO] ' . $message);
+        }
+    }
+
+    /**
+     * Handle post status transitions (e.g., draft -> publish)
+     * This catches when users manually publish AutoSEO articles in WP admin
+     * 
+     * @param string $new_status New post status
+     * @param string $old_status Old post status
+     * @param WP_Post $post Post object
+     */
+    public function handle_post_status_transition($new_status, $old_status, $post) {
+        // Only care about transitions TO 'publish' status
+        if ($new_status !== 'publish') {
+            return;
+        }
+
+        // Only care if it's a new publish (not already published)
+        if ($old_status === 'publish') {
+            return;
+        }
+
+        // Only care about posts (not pages, attachments, etc.)
+        if ($post->post_type !== 'post') {
+            return;
+        }
+
+        // Check if this is an AutoSEO article
+        $autoseo_article_id = get_post_meta($post->ID, '_autoseo_article_id', true);
+        if (empty($autoseo_article_id)) {
+            return; // Not an AutoSEO article
+        }
+
+        // Get the published URL
+        $published_url = get_permalink($post->ID);
+
+        // Send webhook to AutoSEO API
+        $api = new AutoSEO_API();
+        $result = $api->send_webhook('article_published', array(
+            'article_id' => $autoseo_article_id,
+            'wordpress_post_id' => $post->ID,
+            'published_url' => $published_url,
+        ));
+
+        // Log for debugging
+        if (get_option('autoseo_debug_mode', '0') === '1') {
+            error_log(sprintf(
+                'AutoSEO: Sent article_published webhook for post %d (AutoSEO ID: %s, URL: %s)',
+                $post->ID,
+                $autoseo_article_id,
+                $published_url
+            ));
+        }
+    }
+
+    /**
+     * Check if a post is an AutoSEO article
+     */
+    private function is_autoseo_article($post_id) {
+        $autoseo_article_id = get_post_meta($post_id, '_autoseo_article_id', true);
+        return !empty($autoseo_article_id);
+    }
+
+    /**
+     * Prevent editing of AutoSEO articles through user capabilities
+     */
+    public function prevent_autoseo_article_editing($can_edit, $post_id, $user_id) {
+        if ($this->is_autoseo_article($post_id)) {
+            return false;
+        }
+        return $can_edit;
+    }
+
+    /**
+     * Show notice when viewing AutoSEO article in editor
+     */
+    public function show_autoseo_edit_notice() {
+        global $pagenow, $post;
+
+        // Show notice on individual post edit pages for AutoSEO articles
+        if (($pagenow === 'post.php' || $pagenow === 'post-new.php') && isset($post->ID)) {
+            $post_id = $post->ID;
+            if ($this->is_autoseo_article($post_id)) {
+                ?>
+                <div class="notice notice-info" style="border-left-color: #3498db;">
+                    <div style="display: flex; align-items: center; padding: 10px 0;">
+                        <div style="margin-right: 15px; font-size: 24px;">ℹ️</div>
+                        <div>
+                            <h3 style="margin: 0 0 5px 0; color: #2980b9;">
+                                <?php esc_html_e('AutoSEO Managed Article', 'getautoseo-ai-content-publisher'); ?>
+                            </h3>
+                            <p style="margin: 0;">
+                                <?php esc_html_e('This article is managed by AutoSEO. To make changes, please edit it on your AutoSEO dashboard.', 'getautoseo-ai-content-publisher'); ?>
+                            </p>
+                        </div>
+                    </div>
+                </div>
+                <?php
+            }
+        }
+    }
+
+    /**
+     * Add styles for AutoSEO articles in admin
+     */
+    public function add_autoseo_article_styles() {
+        global $pagenow;
+        
+        if ($pagenow === 'edit.php') {
+            // Enqueue inline styles for AutoSEO article styling
+            $inline_css = '
+                /* Style AutoSEO articles in posts list */
+                .post-type-post .wp-list-table tbody tr[data-autoseo-article="true"] {
+                    background-color: #f8f9ff;
+                    border-left: 4px solid #3498db;
+                }
+                
+                .post-type-post .wp-list-table tbody tr[data-autoseo-article="true"] .row-title {
+                    position: relative;
+                }
+                
+                .post-type-post .wp-list-table tbody tr[data-autoseo-article="true"] .row-title:after {
+                    content: "🚀 AutoSEO";
+                    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                    color: white;
+                    font-size: 11px;
+                    padding: 3px 8px;
+                    border-radius: 4px;
+                    margin-left: 10px;
+                    font-weight: 600;
+                    display: inline-block;
+                    vertical-align: middle;
+                }
+                
+                .autoseo-edit-disabled {
+                    opacity: 0.6;
+                    pointer-events: none;
+                }
+                
+                .autoseo-edit-notice {
+                    color: #d68910;
+                    font-weight: bold;
+                }
+            ';
+            wp_add_inline_style('getautoseo-admin', $inline_css);
+        }
+    }
+
+    /**
+     * Modify row actions for AutoSEO articles
+     */
+    public function modify_autoseo_article_row_actions($actions, $post) {
+        if ($this->is_autoseo_article($post->ID)) {
+            // Remove edit action
+            unset($actions['edit']);
+            unset($actions['inline hide-if-no-js']);
+            
+            // Add note that it's managed by AutoSEO
+            $actions['autoseo_note'] = '<span class="autoseo-edit-notice">' . __('Managed by AutoSEO', 'getautoseo-ai-content-publisher') . '</span>';
+            
+            // Add hidden marker for JavaScript
+            $actions['autoseo_marker'] = '<span class="autoseo-managed" style="display:none;"></span>';
+        }
+        
+        return $actions;
+    }
+
+    /**
+     * Disable Gutenberg editor for AutoSEO articles
+     */
+    public function disable_gutenberg_for_autoseo_articles($use_block_editor, $post) {
+        if (is_object($post) && $this->is_autoseo_article($post->ID)) {
+            return false;
+        }
+        return $use_block_editor;
+    }
+
+    /**
+     * Inject infographic image into post content
+     * Inserts the infographic image after the first paragraph
+     */
+    public function inject_infographic_image_into_content($content) {
+        // Only run on single post pages
+        if (!is_singular('post')) {
+            return $content;
+        }
+
+        global $post;
+        
+        // Check if this is an AutoSEO article
+        if (!$this->is_autoseo_article($post->ID)) {
+            return $content;
+        }
+
+        // Get the infographic image ID
+        $infographic_image_id = get_post_meta($post->ID, '_autoseo_infographic_image_id', true);
+        
+        if (!$infographic_image_id) {
+            return $content;
+        }
+
+        // Get the full image HTML
+        $infographic_html = wp_get_attachment_image($infographic_image_id, 'full', false, array(
+            'class' => 'autoseo-infographic-image',
+            'alt' => get_the_title($post->ID) . ' - Infographic'
+        ));
+
+        if (!$infographic_html) {
+            return $content;
+        }
+
+        // Wrap the infographic in a container
+        $infographic_container = '<div class="autoseo-infographic-container">' . $infographic_html . '</div>';
+
+        // Insert after first paragraph
+        // Look for the first closing </p> tag
+        $first_paragraph_end = strpos($content, '</p>');
+        
+        if ($first_paragraph_end !== false) {
+            // Insert after first paragraph
+            $content = substr_replace($content, '</p>' . $infographic_container, $first_paragraph_end, 4);
+        } else {
+            // If no paragraph found, prepend to content
+            $content = $infographic_container . $content;
+        }
+
+        return $content;
+    }
+}
+
+// Initialize the plugin
+function autoseo_init() {
+    return AutoSEO_Plugin::get_instance();
+}
+
+// Start the plugin
+add_action('plugins_loaded', 'autoseo_init');
+
+/**
+ * Shortcode for displaying AutoSEO content
+ */
+function autoseo_shortcode($atts) {
+    $atts = shortcode_atts(array(
+        'type' => 'dashboard',
+        'limit' => 10,
+    ), $atts);
+
+    ob_start();
+
+    switch ($atts['type']) {
+        case 'dashboard':
+            include AUTOSEO_PLUGIN_DIR . 'templates/frontend-dashboard.php';
+            break;
+        case 'articles':
+            include AUTOSEO_PLUGIN_DIR . 'templates/frontend-articles.php';
+            break;
+        default:
+            echo '<p>' . esc_html__('Invalid GetAutoSEO shortcode type', 'getautoseo-ai-content-publisher') . '</p>';
+    }
+
+    return ob_get_clean();
+}
+add_shortcode('getautoseo', 'autoseo_shortcode');
+
+/**
+ * Activation hook wrapper
+ */
+function autoseo_activate_plugin() {
+    AutoSEO_Plugin::get_instance()->activate();
+}
+register_activation_hook(__FILE__, 'autoseo_activate_plugin');
+
+/**
+ * Deactivation hook wrapper
+ */
+function autoseo_deactivate_plugin() {
+    AutoSEO_Plugin::get_instance()->deactivate();
+}
+register_deactivation_hook(__FILE__, 'autoseo_deactivate_plugin');

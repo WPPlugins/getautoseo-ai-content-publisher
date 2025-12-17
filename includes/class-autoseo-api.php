@@ -1,0 +1,339 @@
+<?php
+/**
+ * AutoSEO API Client
+ * 
+ * Handles communication with the AutoSEO API
+ */
+
+// Prevent direct access
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+class AutoSEO_API {
+
+    /**
+     * API Base URL
+     */
+    private $api_base_url;
+
+    /**
+     * API Key
+     */
+    private $api_key;
+
+    /**
+     * Constructor
+     */
+    public function __construct() {
+        $this->api_base_url = AUTOSEO_API_BASE_URL;
+        $this->api_key = get_option('autoseo_api_key', '');
+    }
+
+    /**
+     * Sync articles from AutoSEO API
+     * 
+     * @param bool $force_resync Force resync all articles (ignores last sync timestamp)
+     * @return array|WP_Error
+     */
+    public function sync_articles($force_resync = false) {
+        global $wpdb;
+
+        if (empty($this->api_key)) {
+            return new WP_Error('no_api_key', __('API key is not configured', 'getautoseo-ai-content-publisher'));
+        }
+
+        // Get last sync time (unless forcing resync)
+        $last_sync = $force_resync ? null : get_option('autoseo_last_sync_time');
+        
+        // Build API URL with optional since parameter
+        $url = $this->api_base_url . '/articles/sync';
+        if ($last_sync) {
+            $url .= '?since=' . urlencode($last_sync);
+        }
+
+        // Make API request
+        $response = wp_remote_get($url, array(
+            'headers' => array(
+                'Authorization' => 'Bearer ' . $this->api_key,
+                'Content-Type' => 'application/json',
+            ),
+            'timeout' => 30,
+        ));
+
+        if (is_wp_error($response)) {
+            return $response;
+        }
+
+        $status_code = wp_remote_retrieve_response_code($response);
+        $body = wp_remote_retrieve_body($response);
+        $data = json_decode($body, true);
+
+        if ($status_code !== 200) {
+            $error_message = isset($data['message']) ? $data['message'] : __('API request failed', 'getautoseo-ai-content-publisher');
+            return new WP_Error('api_error', $error_message, array('status' => $status_code));
+        }
+
+        if (!isset($data['articles']) || !is_array($data['articles'])) {
+            return new WP_Error('invalid_response', __('Invalid API response format', 'getautoseo-ai-content-publisher'));
+        }
+
+        $articles = $data['articles'];
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+        $synced_count = 0;
+        $errors = array();
+
+        // Check if this is the first sync (no articles in table yet)
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
+        $is_first_sync = $wpdb->get_var("SELECT COUNT(*) FROM {$table_name}") == 0;
+
+        foreach ($articles as $article) {
+            try {
+                // Validate required fields
+                if (empty($article['id']) || empty($article['title'])) {
+                    $errors[] = __('Article missing required fields (id or title)', 'getautoseo-ai-content-publisher');
+                    continue;
+                }
+
+                // Check if article already exists in our sync table
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
+                $existing = $wpdb->get_row($wpdb->prepare(
+                    "SELECT * FROM {$table_name} WHERE autoseo_id = %s",
+                    $article['id']
+                ));
+
+                // DUPLICATE PREVENTION: On first sync, check if a WordPress post with this exact title already exists
+                if ($is_first_sync || !$existing) {
+                    // Using WP_Query instead of deprecated get_page_by_title()
+                    $title_query = new WP_Query(array(
+                        'post_type'              => 'post',
+                        'title'                  => $article['title'],
+                        'post_status'            => 'all',
+                        'posts_per_page'         => 1,
+                        'no_found_rows'          => true,
+                        'ignore_sticky_posts'    => true,
+                        'update_post_term_cache' => false,
+                        'update_post_meta_cache' => false,
+                    ));
+                    $existing_post = !empty($title_query->posts) ? $title_query->posts[0] : null;
+                    wp_reset_postdata();
+                    
+                    if ($existing_post) {
+                        // Article with this exact title already exists in WordPress
+                        // Skip syncing this article to prevent duplicates
+                        $this->log_debug(sprintf(
+                            'Skipping article "%s" (ID: %s) - WordPress post with exact title already exists (Post ID: %d)',
+                            $article['title'],
+                            $article['id'],
+                            $existing_post->ID
+                        ));
+                        
+                        // Optionally, we can link the existing article if we want
+                        // This creates a record in our sync table pointing to the existing post
+                        if (!$existing) {
+                            $wpdb->insert(
+                                $table_name,
+                                array(
+                                    'autoseo_id' => $article['id'],
+                                    'post_id' => $existing_post->ID,
+                                    'title' => $article['title'],
+                                    'content' => $article['content'],
+                                    'excerpt' => $article['excerpt'] ?? '',
+                                    'keywords' => is_array($article['keywords']) ? implode(',', $article['keywords']) : '',
+                                    'featured_image_url' => $article['featured_image_url'] ?? null,
+                                    'hero_image_url' => $article['hero_image_url'] ?? null,
+                                    'infographic_html' => $article['infographic_html'] ?? null,
+                                    'infographic_image_url' => $article['infographic_image_url'] ?? null,
+                                    'status' => 'linked', // Special status to indicate it's linked to existing post
+                                    'synced_at' => current_time('mysql'),
+                                ),
+                                array('%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                            );
+                        }
+                        
+                        continue; // Skip to next article
+                    }
+                }
+
+                // Prepare article data
+                $article_data = array(
+                    'autoseo_id' => $article['id'],
+                    'title' => $article['title'],
+                    'content' => $article['content'],
+                    'excerpt' => $article['excerpt'] ?? '',
+                    'keywords' => is_array($article['keywords']) ? implode(',', $article['keywords']) : '',
+                    'featured_image_url' => $article['featured_image_url'] ?? null,
+                    'hero_image_url' => $article['hero_image_url'] ?? null,
+                    'infographic_html' => $article['infographic_html'] ?? null,
+                    'infographic_image_url' => $article['infographic_image_url'] ?? null,
+                    'status' => 'pending',
+                    'synced_at' => current_time('mysql'),
+                );
+
+                if ($existing) {
+                    // Update existing article
+                    $wpdb->update(
+                        $table_name,
+                        $article_data,
+                        array('autoseo_id' => $article['id']),
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
+                        array('%s')
+                    );
+                } else {
+                    // Insert new article
+                    $wpdb->insert(
+                        $table_name,
+                        $article_data,
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                    );
+                }
+
+                // Auto-publish the article if it's in 'pending' status
+                if ($article_data['status'] === 'pending') {
+                    $article_table_id = $existing ? $existing->id : $wpdb->insert_id;
+                    
+                    $publisher = new AutoSEO_Publisher();
+                    $publish_result = $publisher->publish_article($article_table_id);
+                    
+                    if (!is_wp_error($publish_result)) {
+                        $synced_count++;
+                    } else {
+                        $errors[] = sprintf(
+                            /* translators: 1: article title, 2: error message */
+                            __('Failed to publish article "%1$s": %2$s', 'getautoseo-ai-content-publisher'),
+                            $article['title'],
+                            $publish_result->get_error_message()
+                        );
+                    }
+                }
+
+            } catch (Exception $e) {
+                $errors[] = sprintf(
+                    /* translators: 1: article title, 2: error message */
+                    __('Error syncing article "%1$s": %2$s', 'getautoseo-ai-content-publisher'),
+                    $article['title'] ?? 'Unknown',
+                    $e->getMessage()
+                );
+            }
+        }
+
+        // Update last sync time
+        update_option('autoseo_last_sync_time', current_time('c'));
+
+        return array(
+            'success' => true,
+            'message' => sprintf(
+                /* translators: %d: number of articles synced */
+                __('%d article(s) synced successfully', 'getautoseo-ai-content-publisher'),
+                $synced_count
+            ),
+            'synced_count' => $synced_count,
+            'errors' => $errors,
+        );
+    }
+
+    /**
+     * Test API connection
+     * 
+     * @return array|WP_Error
+     */
+    public function test_connection() {
+        if (empty($this->api_key)) {
+            return new WP_Error('no_api_key', __('API key is not configured', 'getautoseo-ai-content-publisher'));
+        }
+
+        $url = $this->api_base_url . '/articles/sync?limit=1';
+
+        $response = wp_remote_get($url, array(
+            'headers' => array(
+                'Authorization' => 'Bearer ' . $this->api_key,
+                'Content-Type' => 'application/json',
+            ),
+            'timeout' => 15,
+        ));
+
+        if (is_wp_error($response)) {
+            return $response;
+        }
+
+        $status_code = wp_remote_retrieve_response_code($response);
+
+        if ($status_code === 200) {
+            return array(
+                'success' => true,
+                'message' => __('Connection successful!', 'getautoseo-ai-content-publisher'),
+            );
+        }
+
+        $body = wp_remote_retrieve_body($response);
+        $data = json_decode($body, true);
+        $error_message = isset($data['message']) ? $data['message'] : __('Connection failed', 'getautoseo-ai-content-publisher');
+
+        return new WP_Error('connection_failed', $error_message, array('status' => $status_code));
+    }
+
+    /**
+     * Send webhook to AutoSEO API
+     * 
+     * @param string $event Event name
+     * @param array $data Event data
+     * @return bool|WP_Error
+     */
+    public function send_webhook($event, $data = array()) {
+        if (empty($this->api_key)) {
+            return new WP_Error('no_api_key', __('API key is not configured', 'getautoseo-ai-content-publisher'));
+        }
+
+        $url = $this->api_base_url . '/webhooks/wordpress';
+
+        $payload = array(
+            'event' => $event,
+            'data' => $data,
+            'timestamp' => current_time('c'),
+        );
+
+        $response = wp_remote_post($url, array(
+            'headers' => array(
+                'Authorization' => 'Bearer ' . $this->api_key,
+                'Content-Type' => 'application/json',
+            ),
+            'body' => wp_json_encode($payload),
+            'timeout' => 15,
+        ));
+
+        if (is_wp_error($response)) {
+            $this->log_debug('Webhook send failed: ' . $response->get_error_message());
+            return $response;
+        }
+
+        $status_code = wp_remote_retrieve_response_code($response);
+
+        if ($status_code >= 200 && $status_code < 300) {
+            $this->log_debug('Webhook sent successfully: ' . $event);
+            return true;
+        }
+
+        $body = wp_remote_retrieve_body($response);
+        $this->log_debug('Webhook send failed (status ' . $status_code . '): ' . $body);
+
+        return new WP_Error('webhook_failed', __('Webhook delivery failed', 'getautoseo-ai-content-publisher'), array('status' => $status_code));
+    }
+
+    /**
+     * Log debug message (only if debug mode is enabled)
+     * 
+     * @param string $message
+     */
+    private function log_debug($message) {
+        $debug_mode = get_option('autoseo_debug_mode', '1');
+        if ($debug_mode === '1') {
+            error_log('[AutoSEO] ' . $message);
+        }
+    }
+}
+
+
+
+
+
+
