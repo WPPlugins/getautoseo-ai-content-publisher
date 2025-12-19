@@ -39,15 +39,35 @@ class AutoSEO_Publisher {
             // Verify the post still exists
             $existing_post = get_post($article->post_id);
             if ($existing_post) {
-                // Post exists - UPDATE it with the latest content
-                $this->log_debug(sprintf(
-                    'Article "%s" (ID: %d) already published - updating WordPress post (Post ID: %d)',
-                    $article->title,
-                    $article->autoseo_id,
-                    $article->post_id
-                ));
-                
-                return $this->update_existing_article($article_table_id, $article, $existing_post);
+                // Check if post is trashed - don't update trashed posts
+                if ($existing_post->post_status === 'trash') {
+                    $this->log_debug(sprintf(
+                        'Article "%s" (ID: %d) - WordPress post %d is trashed, skipping update',
+                        $article->title,
+                        $article->autoseo_id,
+                        $article->post_id
+                    ));
+                    // Clear the post_id since the post is trashed
+                    $wpdb->update(
+                        $table_name,
+                        array('post_id' => null, 'status' => 'pending'),
+                        array('id' => $article_table_id),
+                        array('%s', '%s'),
+                        array('%d')
+                    );
+                    // Continue to create a new post (fall through to duplicate check)
+                } else {
+                    // Post exists and is not trashed - UPDATE it with the latest content
+                    $this->log_debug(sprintf(
+                        'Article "%s" (ID: %d) already published - updating WordPress post (Post ID: %d, status: %s)',
+                        $article->title,
+                        $article->autoseo_id,
+                        $article->post_id,
+                        $existing_post->post_status
+                    ));
+                    
+                    return $this->update_existing_article($article_table_id, $article, $existing_post);
+                }
             }
         }
 
@@ -68,35 +88,38 @@ class AutoSEO_Publisher {
         
         if ($existing_post_by_title) {
             // A WordPress post with this exact title already exists
-            // Link the existing post instead of creating a duplicate
+            // Link to it AND update its content to match AutoSEO
             $wpdb->update(
                 $table_name,
                 array(
                     'post_id' => $existing_post_by_title->ID,
-                    'status' => 'linked',
                 ),
                 array('id' => $article_table_id),
-                array('%d', '%s'),
+                array('%d'),
                 array('%d')
             );
 
             $this->log_debug(sprintf(
-                'Article "%s" linked to existing WordPress post (ID: %d) to prevent duplicate',
+                'Article "%s" found existing WordPress post (ID: %d) - linking and updating content',
                 $article->title,
                 $existing_post_by_title->ID
             ));
 
-            return array(
-                'success' => true,
-                'message' => __('Article linked to existing post (duplicate prevention)', 'getautoseo-ai-content-publisher'),
-                'post_id' => $existing_post_by_title->ID,
-                'action' => 'linked',
-            );
+            // Update the existing post with the latest content from AutoSEO
+            return $this->update_existing_article($article_table_id, $article, $existing_post_by_title);
         }
 
         // Get default settings
         $default_category = get_option('autoseo_post_category', 1);
-        $default_author = get_option('autoseo_author_id', get_current_user_id());
+        $default_author = get_option('autoseo_author_id', 0);
+        
+        // Ensure we have a valid author - fall back to first admin if not set
+        // During cron execution, get_current_user_id() returns 0, which causes failures
+        if (empty($default_author) || $default_author == 0) {
+            // Get the first administrator as fallback
+            $admins = get_users(array('role' => 'administrator', 'number' => 1, 'fields' => 'ID'));
+            $default_author = !empty($admins) ? $admins[0] : 1;
+        }
 
         // Prepare post data
         $post_data = array(
@@ -131,12 +154,18 @@ class AutoSEO_Publisher {
             );
         }
 
-        // Insert the post
-        $post_id = wp_insert_post($post_data);
+        // Insert the post - pass true to return WP_Error on failure
+        $post_id = wp_insert_post($post_data, true);
 
         if (is_wp_error($post_id)) {
             $this->log_debug('Failed to create WordPress post: ' . $post_id->get_error_message());
             return $post_id;
+        }
+        
+        // Also check for 0 return (shouldn't happen with true param, but be safe)
+        if (empty($post_id)) {
+            $this->log_debug('Failed to create WordPress post: wp_insert_post returned empty');
+            return new WP_Error('insert_failed', __('Failed to create WordPress post', 'getautoseo-ai-content-publisher'));
         }
 
         // Set featured image if we have one
@@ -284,23 +313,57 @@ class AutoSEO_Publisher {
 
         $table_name = $wpdb->prefix . 'autoseo_articles';
         
+        // Validate inputs
+        if (!$existing_post || !$existing_post->ID) {
+            $this->log_debug('update_existing_article failed: Invalid existing_post object');
+            return new WP_Error('invalid_post', __('Invalid existing post object', 'getautoseo-ai-content-publisher'));
+        }
+        
+        if (empty($article->content)) {
+            $this->log_debug('update_existing_article failed: Article content is empty');
+            return new WP_Error('empty_content', __('Article content is empty', 'getautoseo-ai-content-publisher'));
+        }
+        
         // Get default settings
         $default_category = get_option('autoseo_post_category', 1);
-        $default_author = get_option('autoseo_author_id', get_current_user_id());
+        
+        // Validate category exists, fall back to default category (usually 'Uncategorized' = 1)
+        if (!term_exists((int) $default_category, 'category')) {
+            $default_category = 1;
+        }
+        
+        // Get the author - keep existing author, with fallback to first admin
+        $post_author = $existing_post->post_author;
+        if (empty($post_author) || $post_author == 0) {
+            // Get first administrator as fallback
+            $admins = get_users(array('role' => 'administrator', 'number' => 1, 'fields' => 'ID'));
+            $post_author = !empty($admins) ? $admins[0] : 1;
+            $this->log_debug(sprintf(
+                'Post %d has invalid author, using fallback author ID: %d',
+                $existing_post->ID,
+                $post_author
+            ));
+        }
 
         // Update the post content
         $post_data = array(
             'ID' => $existing_post->ID,
-            'post_title' => $article->title,
+            'post_title' => !empty($article->title) ? $article->title : $existing_post->post_title,
             'post_content' => $article->content,
-            'post_excerpt' => $article->excerpt,
-            'post_author' => $default_author,
+            'post_excerpt' => isset($article->excerpt) ? $article->excerpt : '',
+            'post_author' => $post_author,
             'post_category' => array($default_category),
             'meta_input' => array(
                 '_autoseo_article_id' => $article->autoseo_id,
                 '_autoseo_managed' => '1',
             ),
         );
+        
+        $this->log_debug(sprintf(
+            'Updating WordPress post %d with content length: %d bytes',
+            $existing_post->ID,
+            strlen($article->content)
+        ));
 
         $result = wp_update_post($post_data, true);
 
@@ -308,6 +371,18 @@ class AutoSEO_Publisher {
             $this->log_debug('Failed to update WordPress post: ' . $result->get_error_message());
             return $result;
         }
+        
+        // Additional check - wp_update_post with true should return WP_Error on failure,
+        // but verify we got a valid post ID back
+        if (empty($result) || $result === 0) {
+            $this->log_debug('wp_update_post returned empty/zero for post ' . $existing_post->ID);
+            return new WP_Error('update_failed', __('WordPress post update returned invalid result', 'getautoseo-ai-content-publisher'));
+        }
+        
+        $this->log_debug(sprintf(
+            'Successfully updated WordPress post %d',
+            $existing_post->ID
+        ));
 
         // Handle hero/featured image - ONLY download if URL has ACTUALLY changed
         $current_hero_url = get_post_meta($existing_post->ID, '_autoseo_hero_image_url', true);
