@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.12
+Stable tag: 1.3.13
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -110,6 +110,12 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 4. Article Preview - Review content before publishing
 
 == Changelog ==
+
+= 1.3.13 =
+* IMPROVED: Sync webhook now includes error details for remote diagnosis
+* IMPROVED: Error messages from failed publish/update attempts sent to AutoSEO
+* IMPROVED: Manual sync also sends completion webhook for better tracking
+* Added local error logging during auto-sync for easier debugging
 
 = 1.3.12 =
 * FIXED: Critical bug where article updates failed during cron/scheduled sync

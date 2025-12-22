@@ -50,10 +50,18 @@ class AutoSEO_Scheduler {
             } else {
                 $this->log_debug('Auto-sync completed: ' . $result['synced_count'] . ' articles synced');
                 
-                // Send completion webhook
+                // Log errors if any
+                if (!empty($result['errors'])) {
+                    foreach ($result['errors'] as $error) {
+                        $this->log_debug('Sync error: ' . $error);
+                    }
+                }
+                
+                // Send completion webhook with error details for remote diagnosis
                 $api->send_webhook('sync_completed', array(
                     'articles_count' => $result['synced_count'],
                     'errors_count' => count($result['errors']),
+                    'errors' => array_slice($result['errors'], 0, 10), // Limit to first 10 errors to avoid payload size issues
                 ));
             }
         } catch (Exception $e) {

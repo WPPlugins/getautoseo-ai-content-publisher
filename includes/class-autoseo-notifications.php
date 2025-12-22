@@ -262,6 +262,14 @@ class AutoSEO_Notifications {
             // Clear any dismissed notification transients
             delete_transient('autoseo_notification_dismissed');
             
+            // Send completion webhook with error details for remote diagnosis
+            $api->send_webhook('sync_completed', array(
+                'articles_count' => $result['synced_count'],
+                'errors_count' => count($result['errors']),
+                'errors' => array_slice($result['errors'], 0, 10), // Limit to first 10 errors
+                'trigger' => 'manual', // Indicate this was a manual sync
+            ));
+            
             wp_send_json_success(array(
                 'message' => $result['message'],
                 'synced_count' => $result['synced_count'],
