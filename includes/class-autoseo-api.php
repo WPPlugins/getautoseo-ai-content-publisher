@@ -140,6 +140,9 @@ class AutoSEO_API {
                                     'content' => $article['content'],
                                     'excerpt' => $article['excerpt'] ?? '',
                                     'keywords' => is_array($article['keywords']) ? implode(',', $article['keywords']) : '',
+                                    'meta_description' => $article['meta_description'] ?? null,
+                                    'meta_keywords' => $article['meta_keywords'] ?? null,
+                                    'wordpress_tags' => $article['wordpress_tags'] ?? null,
                                     'featured_image_url' => $article['featured_image_url'] ?? null,
                                     'hero_image_url' => $article['hero_image_url'] ?? null,
                                     'infographic_html' => $article['infographic_html'] ?? null,
@@ -147,7 +150,7 @@ class AutoSEO_API {
                                     'status' => 'linked', // Special status to indicate it's linked to existing post
                                     'synced_at' => current_time('mysql'),
                                 ),
-                                array('%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                                array('%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
                             );
                         }
                         
@@ -162,6 +165,9 @@ class AutoSEO_API {
                     'content' => $article['content'],
                     'excerpt' => $article['excerpt'] ?? '',
                     'keywords' => is_array($article['keywords']) ? implode(',', $article['keywords']) : '',
+                    'meta_description' => $article['meta_description'] ?? null,
+                    'meta_keywords' => $article['meta_keywords'] ?? null,
+                    'wordpress_tags' => $article['wordpress_tags'] ?? null,
                     'featured_image_url' => $article['featured_image_url'] ?? null,
                     'hero_image_url' => $article['hero_image_url'] ?? null,
                     'infographic_html' => $article['infographic_html'] ?? null,
@@ -172,20 +178,32 @@ class AutoSEO_API {
 
                 if ($existing) {
                     // Update existing article
-                    $wpdb->update(
+                    $update_result = $wpdb->update(
                         $table_name,
                         $article_data,
                         array('autoseo_id' => $article['id']),
-                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
                         array('%s')
                     );
+                    
+                    if ($update_result === false) {
+                        $this->log_debug('Database update failed: ' . $wpdb->last_error);
+                        $errors[] = sprintf('Database update failed for article "%s": %s', $article['title'], $wpdb->last_error);
+                        continue;
+                    }
                 } else {
                     // Insert new article
-                    $wpdb->insert(
+                    $insert_result = $wpdb->insert(
                         $table_name,
                         $article_data,
-                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
                     );
+                    
+                    if ($insert_result === false) {
+                        $this->log_debug('Database insert failed: ' . $wpdb->last_error);
+                        $errors[] = sprintf('Database insert failed for article "%s": %s', $article['title'], $wpdb->last_error);
+                        continue;
+                    }
                 }
 
                 // Auto-publish the article if it's in 'pending' status

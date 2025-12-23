@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.13
+ * Version: 1.3.19
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.13');
+define('AUTOSEO_VERSION', '1.3.19');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -82,6 +82,7 @@ class AutoSEO_Plugin {
     private function init_hooks() {
         add_action('init', array($this, 'init'));
         add_action('admin_init', array($this, 'admin_init'));
+        add_action('admin_init', array($this, 'check_plugin_upgrade'));
         add_action('admin_menu', array($this, 'add_admin_menu'));
         add_action('admin_enqueue_scripts', array($this, 'enqueue_admin_scripts'));
 
@@ -420,6 +421,33 @@ class AutoSEO_Plugin {
     }
 
     /**
+     * Check if plugin needs upgrade (runs database migrations on plugin update)
+     */
+    public function check_plugin_upgrade() {
+        $installed_version = get_option('autoseo_db_version', '1.0.0');
+        
+        // If installed version is less than current, run migrations
+        if (version_compare($installed_version, AUTOSEO_VERSION, '<')) {
+            // Run database migrations for new columns
+            $this->add_featured_image_column();
+            $this->add_hero_image_column();
+            $this->add_infographic_column();
+            $this->add_infographic_image_column();
+            $this->add_meta_description_columns();
+            $this->add_wordpress_tags_column();
+            
+            // Update the stored version
+            update_option('autoseo_db_version', AUTOSEO_VERSION);
+            
+            // Log the upgrade
+            if (get_option('autoseo_debug_mode', '1') === '1') {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Plugin upgraded from ' . $installed_version . ' to ' . AUTOSEO_VERSION);
+            }
+        }
+    }
+
+    /**
      * Check if setup wizard should be shown
      */
     public function check_setup_wizard() {
@@ -693,6 +721,9 @@ class AutoSEO_Plugin {
             content longtext NOT NULL,
             excerpt text,
             keywords text,
+            meta_description varchar(320) DEFAULT NULL,
+            meta_keywords varchar(500) DEFAULT NULL,
+            wordpress_tags varchar(500) DEFAULT NULL,
             featured_image_url text,
             hero_image_url text,
             infographic_html longtext,
@@ -715,6 +746,10 @@ class AutoSEO_Plugin {
         $this->add_hero_image_column();
         $this->add_infographic_column();
         $this->add_infographic_image_column();
+        
+        // Add meta_description, meta_keywords, and wordpress_tags columns if they don't exist (for existing installations)
+        $this->add_meta_description_columns();
+        $this->add_wordpress_tags_column();
 
         // Settings table for plugin-specific settings
         $settings_table = $wpdb->prefix . 'autoseo_settings';
@@ -825,6 +860,81 @@ class AutoSEO_Plugin {
             $wpdb->query(
                 "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN infographic_image_url TEXT AFTER infographic_html"
             );
+        }
+    }
+
+    /**
+     * Add meta_description and meta_keywords columns to existing installations
+     */
+    private function add_meta_description_columns() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // Check if meta_description column already exists
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $meta_desc_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'meta_description'
+        ));
+
+        if (empty($meta_desc_exists)) {
+            // Add the meta_description column (without AFTER clause for compatibility)
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $result = $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN meta_description VARCHAR(320) DEFAULT NULL"
+            );
+            if ($result === false) {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Failed to add meta_description column: ' . $wpdb->last_error);
+            }
+        }
+
+        // Check if meta_keywords column already exists
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $meta_keywords_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'meta_keywords'
+        ));
+
+        if (empty($meta_keywords_exists)) {
+            // Add the meta_keywords column (without AFTER clause for compatibility)
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $result = $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN meta_keywords VARCHAR(500) DEFAULT NULL"
+            );
+            if ($result === false) {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Failed to add meta_keywords column: ' . $wpdb->last_error);
+            }
+        }
+    }
+
+    /**
+     * Add wordpress_tags column to existing installations
+     */
+    private function add_wordpress_tags_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // Check if wordpress_tags column already exists
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'wordpress_tags'
+        ));
+
+        if (empty($column_exists)) {
+            // Add the wordpress_tags column (without AFTER clause for compatibility)
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $result = $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN wordpress_tags VARCHAR(500) DEFAULT NULL"
+            );
+            if ($result === false) {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Failed to add wordpress_tags column: ' . $wpdb->last_error);
+            }
         }
     }
 

@@ -204,6 +204,12 @@ class AutoSEO_Publisher {
             update_post_meta($post_id, '_autoseo_keywords', $keywords_array);
         }
 
+        // Store meta description and keywords for SEO
+        $this->set_seo_meta_fields($post_id, $article);
+
+        // Set WordPress tags
+        $this->set_wordpress_tags($post_id, $article);
+
         // Update sync table with post_id and published status
         $wpdb->update(
             $table_name,
@@ -504,6 +510,12 @@ class AutoSEO_Publisher {
             update_post_meta($existing_post->ID, '_autoseo_keywords', $keywords_array);
         }
 
+        // Update meta description and keywords for SEO
+        $this->set_seo_meta_fields($existing_post->ID, $article);
+
+        // Update WordPress tags
+        $this->set_wordpress_tags($existing_post->ID, $article);
+
         // Update sync table
         $wpdb->update(
             $table_name,
@@ -598,6 +610,205 @@ class AutoSEO_Publisher {
             error_log('[AutoSEO Publisher] ' . $message);
         }
     }
+
+    /**
+     * Set WordPress tags for a post
+     * 
+     * @param int $post_id WordPress post ID
+     * @param object $article Article data from sync table
+     */
+    private function set_wordpress_tags($post_id, $article) {
+        // Skip if no tags available
+        if (empty($article->wordpress_tags)) {
+            return;
+        }
+
+        // Parse comma-separated tags
+        $tags_array = array_map('trim', explode(',', $article->wordpress_tags));
+        $tags_array = array_filter($tags_array); // Remove empty values
+
+        if (empty($tags_array)) {
+            return;
+        }
+
+        // Set the tags on the post (wp_set_post_tags will create tags if they don't exist)
+        $result = wp_set_post_tags($post_id, $tags_array, false); // false = replace existing tags
+
+        if (is_wp_error($result)) {
+            $this->log_debug(sprintf(
+                'Failed to set tags for post %d: %s',
+                $post_id,
+                $result->get_error_message()
+            ));
+        } else {
+            $this->log_debug(sprintf(
+                'Set %d tags for post %d: %s',
+                count($tags_array),
+                $post_id,
+                implode(', ', $tags_array)
+            ));
+        }
+
+        // Store the original tags in post meta for reference
+        update_post_meta($post_id, '_autoseo_wordpress_tags', $article->wordpress_tags);
+    }
+
+    /**
+     * Set SEO meta fields for a post
+     * Handles both Yoast SEO and custom meta output
+     * 
+     * @param int $post_id WordPress post ID
+     * @param object $article Article data from sync table
+     */
+    private function set_seo_meta_fields($post_id, $article) {
+        // Always store in our custom meta fields (for fallback and custom output)
+        if (!empty($article->meta_description)) {
+            update_post_meta($post_id, '_autoseo_meta_description', $article->meta_description);
+        }
+        if (!empty($article->meta_keywords)) {
+            update_post_meta($post_id, '_autoseo_meta_keywords', $article->meta_keywords);
+        }
+
+        // Check if Yoast SEO is active
+        // Always call set_yoast_meta because it can set focus keyphrase from article keywords
+        // even if meta_description/meta_keywords are empty
+        if ($this->is_yoast_active()) {
+            $this->set_yoast_meta($post_id, $article);
+            $this->log_debug(sprintf(
+                'Set Yoast SEO meta for post %d - description: %d chars, primary keyword: %s',
+                $post_id,
+                strlen($article->meta_description ?? ''),
+                $article->keywords ?? 'none'
+            ));
+        } else {
+            // Yoast not installed - we'll use our custom meta output
+            $this->log_debug(sprintf(
+                'Yoast SEO not active - using custom meta for post %d',
+                $post_id
+            ));
+        }
+    }
+
+    /**
+     * Check if Yoast SEO plugin is active
+     * 
+     * @return bool
+     */
+    private function is_yoast_active() {
+        return defined('WPSEO_VERSION') || 
+               class_exists('WPSEO_Meta') || 
+               function_exists('wpseo_init');
+    }
+
+    /**
+     * Set Yoast SEO meta fields
+     * 
+     * @param int $post_id WordPress post ID
+     * @param object $article Article data from sync table
+     */
+    private function set_yoast_meta($post_id, $article) {
+        // Yoast stores meta description in _yoast_wpseo_metadesc
+        if (!empty($article->meta_description)) {
+            update_post_meta($post_id, '_yoast_wpseo_metadesc', $article->meta_description);
+        }
+
+        // Yoast stores focus keyword in _yoast_wpseo_focuskw
+        // Use the article's primary keyword first, fall back to first meta keyword
+        $focus_keyphrase = '';
+        
+        // Primary source: the article's main keyword field
+        if (!empty($article->keywords)) {
+            // Keywords field may be comma-separated, get the first one
+            $keywords_array = array_map('trim', explode(',', $article->keywords));
+            if (!empty($keywords_array[0])) {
+                $focus_keyphrase = $keywords_array[0];
+            }
+        }
+        
+        // Fallback: use first meta keyword if no primary keyword
+        if (empty($focus_keyphrase) && !empty($article->meta_keywords)) {
+            $meta_keywords_array = array_map('trim', explode(',', $article->meta_keywords));
+            if (!empty($meta_keywords_array[0])) {
+                $focus_keyphrase = $meta_keywords_array[0];
+            }
+        }
+        
+        // Set the focus keyphrase in Yoast
+        if (!empty($focus_keyphrase)) {
+            update_post_meta($post_id, '_yoast_wpseo_focuskw', $focus_keyphrase);
+            $this->log_debug(sprintf(
+                'Set Yoast focus keyphrase for post %d: "%s"',
+                $post_id,
+                $focus_keyphrase
+            ));
+        }
+    }
 }
+
+/**
+ * AutoSEO Meta Output Handler
+ * Handles outputting meta tags when Yoast SEO is not installed
+ */
+class AutoSEO_Meta_Output {
+
+    /**
+     * Initialize meta output hooks
+     */
+    public static function init() {
+        // Only add hooks if Yoast SEO is NOT active
+        if (!self::is_yoast_active()) {
+            add_action('wp_head', array(__CLASS__, 'output_meta_tags'), 1);
+        }
+    }
+
+    /**
+     * Check if Yoast SEO plugin is active
+     * 
+     * @return bool
+     */
+    private static function is_yoast_active() {
+        return defined('WPSEO_VERSION') || 
+               class_exists('WPSEO_Meta') || 
+               function_exists('wpseo_init');
+    }
+
+    /**
+     * Output meta description and keywords tags in wp_head
+     */
+    public static function output_meta_tags() {
+        // Only output on single posts/pages
+        if (!is_singular()) {
+            return;
+        }
+
+        global $post;
+        if (!$post) {
+            return;
+        }
+
+        // Check if this is an AutoSEO managed post
+        $is_autoseo_managed = get_post_meta($post->ID, '_autoseo_managed', true);
+        if (!$is_autoseo_managed) {
+            return;
+        }
+
+        // Get our custom meta fields
+        $meta_description = get_post_meta($post->ID, '_autoseo_meta_description', true);
+        $meta_keywords = get_post_meta($post->ID, '_autoseo_meta_keywords', true);
+
+        // Output meta description
+        if (!empty($meta_description)) {
+            echo '<meta name="description" content="' . esc_attr($meta_description) . '" />' . "\n";
+        }
+
+        // Output meta keywords (although deprecated in modern SEO, some still use them)
+        if (!empty($meta_keywords)) {
+            echo '<meta name="keywords" content="' . esc_attr($meta_keywords) . '" />' . "\n";
+        }
+    }
+}
+
+// Initialize meta output handler
+add_action('init', array('AutoSEO_Meta_Output', 'init'));
 
 
