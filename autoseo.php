@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.19
+ * Version: 1.3.20
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.19');
+define('AUTOSEO_VERSION', '1.3.20');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -110,6 +110,9 @@ class AutoSEO_Plugin {
 
         // Inject infographic image into post content
         add_filter('the_content', array($this, 'inject_infographic_image_into_content'), 10);
+
+        // Allow YouTube iframes in post content (WordPress strips iframes by default for security)
+        add_filter('wp_kses_allowed_html', array($this, 'allow_youtube_iframes'), 10, 2);
 
         // Hook for when posts are published (including manual publishing in WP admin)
         add_action('transition_post_status', array($this, 'handle_post_status_transition'), 10, 3);
@@ -1136,6 +1139,22 @@ class AutoSEO_Plugin {
                 ),
             ),
         ));
+
+        // Trigger sync endpoint - allows AutoSEO server to trigger immediate article sync
+        register_rest_route('autoseo/v1', '/trigger-sync', array(
+            'methods' => 'POST',
+            'callback' => array($this, 'rest_trigger_sync'),
+            'permission_callback' => array($this, 'rest_api_permission_check'),
+            'args' => array(
+                'auto_publish' => array(
+                    'required' => false,
+                    'type' => 'boolean',
+                    'default' => true,
+                    'description' => 'Whether to auto-publish synced articles (if site has auto-publish enabled)',
+                    'sanitize_callback' => 'rest_sanitize_boolean',
+                ),
+            ),
+        ));
     }
 
     /**
@@ -1291,6 +1310,96 @@ class AutoSEO_Plugin {
             'published_url' => $result['published_url'],
             'action' => 'created',
         ));
+    }
+
+    /**
+     * REST API endpoint to trigger article sync from AutoSEO server
+     * This allows the server to push sync requests rather than waiting for cron
+     * 
+     * @param WP_REST_Request $request
+     * @return WP_REST_Response|WP_Error
+     */
+    public function rest_trigger_sync($request) {
+        $auto_publish = $request->get_param('auto_publish');
+        
+        $this->log_debug("Trigger sync requested from AutoSEO server (auto_publish: " . ($auto_publish ? 'true' : 'false') . ")");
+
+        try {
+            // Sync articles from AutoSEO API
+            $api = new AutoSEO_API();
+            $sync_result = $api->sync_articles(true); // Force resync to get all pending articles
+
+            if (is_wp_error($sync_result)) {
+                $this->log_debug("Trigger sync failed - sync error: " . $sync_result->get_error_message());
+                return new WP_Error(
+                    'sync_failed',
+                    $sync_result->get_error_message(),
+                    array('status' => 500)
+                );
+            }
+
+            $synced_count = $sync_result['synced_count'] ?? 0;
+            $published_count = 0;
+            $publish_errors = array();
+
+            // Auto-publish if requested and site has auto-publish enabled
+            if ($auto_publish && get_option('autoseo_auto_publish', '0') === '1') {
+                global $wpdb;
+                $table_name = $wpdb->prefix . 'autoseo_articles';
+                
+                // Get all pending articles
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
+                $pending_articles = $wpdb->get_results(
+                    "SELECT id, title, autoseo_id FROM {$table_name} WHERE status = 'pending'"
+                );
+
+                if (!empty($pending_articles)) {
+                    $publisher = new AutoSEO_Publisher();
+                    
+                    foreach ($pending_articles as $article) {
+                        $this->log_debug("Auto-publishing article: {$article->title} (ID: {$article->autoseo_id})");
+                        
+                        $publish_result = $publisher->publish_article($article->id);
+                        
+                        if (is_wp_error($publish_result)) {
+                            $publish_errors[] = array(
+                                'article_id' => $article->autoseo_id,
+                                'title' => $article->title,
+                                'error' => $publish_result->get_error_message(),
+                            );
+                            $this->log_debug("Failed to publish article {$article->autoseo_id}: " . $publish_result->get_error_message());
+                        } else {
+                            $published_count++;
+                            $this->log_debug("Successfully published article {$article->autoseo_id}");
+                        }
+                    }
+                }
+            }
+
+            $this->log_debug("Trigger sync completed - synced: {$synced_count}, published: {$published_count}");
+
+            return rest_ensure_response(array(
+                'success' => true,
+                /* translators: 1: number of articles synced, 2: number of articles published */
+                'message' => sprintf(
+                    __('Sync completed: %1$d articles synced, %2$d articles published', 'getautoseo-ai-content-publisher'),
+                    $synced_count,
+                    $published_count
+                ),
+                'synced_count' => $synced_count,
+                'published_count' => $published_count,
+                'sync_errors' => $sync_result['errors'] ?? array(),
+                'publish_errors' => $publish_errors,
+            ));
+
+        } catch (Exception $e) {
+            $this->log_debug("Trigger sync exception: " . $e->getMessage());
+            return new WP_Error(
+                'sync_exception',
+                $e->getMessage(),
+                array('status' => 500)
+            );
+        }
     }
 
     /**
@@ -1475,6 +1584,38 @@ class AutoSEO_Plugin {
             return false;
         }
         return $use_block_editor;
+    }
+
+    /**
+     * Allow YouTube iframes in post content
+     * WordPress strips iframes by default through wp_kses_post() for security
+     * This filter adds YouTube iframes to the allowed HTML tags
+     * 
+     * @param array  $allowed_tags Array of allowed HTML tags and attributes
+     * @param string $context      The context for the allowed tags (e.g., 'post')
+     * @return array Modified array of allowed tags
+     */
+    public function allow_youtube_iframes($allowed_tags, $context) {
+        // Only modify for post context
+        if ($context !== 'post') {
+            return $allowed_tags;
+        }
+
+        // Add iframe with specific attributes for YouTube embeds
+        $allowed_tags['iframe'] = array(
+            'src'             => true,
+            'width'           => true,
+            'height'          => true,
+            'frameborder'     => true,
+            'allowfullscreen' => true,
+            'allow'           => true,
+            'title'           => true,
+            'style'           => true,
+            'class'           => true,
+            'loading'         => true,
+        );
+
+        return $allowed_tags;
     }
 
     /**

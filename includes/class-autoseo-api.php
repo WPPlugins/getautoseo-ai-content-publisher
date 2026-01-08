@@ -57,6 +57,8 @@ class AutoSEO_API {
             'headers' => array(
                 'Authorization' => 'Bearer ' . $this->api_key,
                 'Content-Type' => 'application/json',
+                'X-AutoSEO-Plugin-Version' => AUTOSEO_VERSION,
+                'X-WordPress-Site-URL' => site_url(), // The actual WordPress installation URL
             ),
             'timeout' => 30,
         ));
@@ -266,6 +268,7 @@ class AutoSEO_API {
             'headers' => array(
                 'Authorization' => 'Bearer ' . $this->api_key,
                 'Content-Type' => 'application/json',
+                'X-AutoSEO-Plugin-Version' => AUTOSEO_VERSION,
             ),
             'timeout' => 15,
         ));
@@ -308,12 +311,14 @@ class AutoSEO_API {
             'event' => $event,
             'data' => $data,
             'timestamp' => current_time('c'),
+            'wordpress_site_url' => site_url(), // The actual WordPress installation URL
         );
 
         $response = wp_remote_post($url, array(
             'headers' => array(
                 'Authorization' => 'Bearer ' . $this->api_key,
                 'Content-Type' => 'application/json',
+                'X-AutoSEO-Plugin-Version' => AUTOSEO_VERSION,
             ),
             'body' => wp_json_encode($payload),
             'timeout' => 15,

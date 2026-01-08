@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.19
+Stable tag: 1.3.20
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -110,6 +110,12 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 4. Article Preview - Review content before publishing
 
 == Changelog ==
+
+= 1.3.20 =
+* FIXED: YouTube video embeds now display correctly (iframes no longer stripped by WordPress)
+* NEW: Remote sync trigger endpoint - AutoSEO can now trigger immediate article syncs
+* NEW: Plugin now reports WordPress site URL for subdirectory installs
+* NEW: Plugin version tracking for better compatibility management
 
 = 1.3.13 =
 * IMPROVED: Sync webhook now includes error details for remote diagnosis
