@@ -3,6 +3,11 @@
  * AutoSEO Scheduler
  * 
  * Handles scheduled tasks like automatic article syncing
+ * 
+ * Sync frequency is adaptive based on time since API key was set:
+ * - First 10 minutes: every 1 minute
+ * - 10-60 minutes: every 5 minutes  
+ * - After 60 minutes: hourly
  */
 
 // Prevent direct access
@@ -16,14 +21,82 @@ class AutoSEO_Scheduler {
      * Constructor
      */
     public function __construct() {
-        // Schedule automatic sync if not already scheduled
-        if (!wp_next_scheduled('autoseo_auto_sync')) {
-            // Run every hour
-            wp_schedule_event(time(), 'hourly', 'autoseo_auto_sync');
-        }
+        // Register custom cron schedules
+        add_filter('cron_schedules', array($this, 'add_custom_cron_schedules'));
+        
+        // Schedule sync with appropriate interval
+        $this->schedule_adaptive_sync();
 
         // Hook into the scheduled event
         add_action('autoseo_auto_sync', array($this, 'run_auto_sync'));
+    }
+
+    /**
+     * Add custom cron schedules for more frequent syncing
+     */
+    public function add_custom_cron_schedules($schedules) {
+        // Every 1 minute
+        $schedules['every_minute'] = array(
+            'interval' => 60,
+            'display'  => __('Every Minute', 'getautoseo-ai-content-publisher')
+        );
+        
+        // Every 5 minutes
+        $schedules['every_five_minutes'] = array(
+            'interval' => 300,
+            'display'  => __('Every 5 Minutes', 'getautoseo-ai-content-publisher')
+        );
+        
+        return $schedules;
+    }
+
+    /**
+     * Get the appropriate sync interval based on time since API key was set
+     * 
+     * @return string WordPress cron schedule name
+     */
+    public function get_adaptive_interval() {
+        $api_key_set_time = get_option('autoseo_api_key_set_time', 0);
+        
+        // If no timestamp stored, use hourly (legacy behavior)
+        if (empty($api_key_set_time)) {
+            return 'hourly';
+        }
+        
+        $minutes_since_setup = (time() - $api_key_set_time) / 60;
+        
+        if ($minutes_since_setup < 10) {
+            // First 10 minutes: sync every minute
+            return 'every_minute';
+        } elseif ($minutes_since_setup < 60) {
+            // 10-60 minutes: sync every 5 minutes
+            return 'every_five_minutes';
+        } else {
+            // After 60 minutes: sync hourly
+            return 'hourly';
+        }
+    }
+
+    /**
+     * Schedule sync with the appropriate adaptive interval
+     */
+    public function schedule_adaptive_sync() {
+        $desired_interval = $this->get_adaptive_interval();
+        $current_event = wp_get_scheduled_event('autoseo_auto_sync');
+        
+        // Check if we need to reschedule
+        if ($current_event) {
+            // If already scheduled with the correct interval, do nothing
+            if ($current_event->schedule === $desired_interval) {
+                return;
+            }
+            // Otherwise, clear and reschedule
+            wp_clear_scheduled_hook('autoseo_auto_sync');
+        }
+        
+        // Schedule with the appropriate interval
+        wp_schedule_event(time(), $desired_interval, 'autoseo_auto_sync');
+        $this->log_debug('Sync scheduled with interval: ' . $desired_interval);
     }
 
     /**
@@ -38,6 +111,9 @@ class AutoSEO_Scheduler {
             $this->log_debug('Auto-sync skipped: No API key configured');
             return;
         }
+
+        // Re-evaluate and reschedule if interval should change
+        $this->schedule_adaptive_sync();
 
         $this->log_debug('Starting automatic article sync');
 

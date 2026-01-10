@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.21
+ * Version: 1.3.22
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.21');
+define('AUTOSEO_VERSION', '1.3.22');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -80,6 +80,9 @@ class AutoSEO_Plugin {
      * Initialize hooks
      */
     private function init_hooks() {
+        // Register custom cron schedules early (needed for adaptive sync)
+        add_filter('cron_schedules', array($this, 'add_custom_cron_schedules'));
+        
         add_action('init', array($this, 'init'));
         add_action('admin_init', array($this, 'admin_init'));
         add_action('admin_init', array($this, 'check_plugin_upgrade'));
@@ -147,6 +150,30 @@ class AutoSEO_Plugin {
     private function set_api_credentials() {
         $this->api_key = get_option('autoseo_api_key', '');
         $this->api_base_url = AUTOSEO_API_BASE_URL;
+    }
+
+    /**
+     * Add custom cron schedules for adaptive sync
+     * 
+     * Sync frequency is adaptive based on time since API key was set:
+     * - First 10 minutes: every 1 minute
+     * - 10-60 minutes: every 5 minutes  
+     * - After 60 minutes: hourly
+     */
+    public function add_custom_cron_schedules($schedules) {
+        // Every 1 minute
+        $schedules['every_minute'] = array(
+            'interval' => 60,
+            'display'  => __('Every Minute', 'getautoseo-ai-content-publisher')
+        );
+        
+        // Every 5 minutes
+        $schedules['every_five_minutes'] = array(
+            'interval' => 300,
+            'display'  => __('Every 5 Minutes', 'getautoseo-ai-content-publisher')
+        );
+        
+        return $schedules;
     }
 
     /**
@@ -509,6 +536,17 @@ class AutoSEO_Plugin {
             $api_key = sanitize_text_field(wp_unslash($_POST['autoseo_api_key']));
             if (!empty($api_key)) {
                 update_option('autoseo_api_key', $api_key);
+                
+                // Track when API key was first set for adaptive sync scheduling
+                // Only set if not already set (don't reset on API key change)
+                if (!get_option('autoseo_api_key_set_time')) {
+                    update_option('autoseo_api_key_set_time', time());
+                    
+                    // Reschedule sync with aggressive interval for new setup
+                    wp_clear_scheduled_hook('autoseo_auto_sync');
+                    wp_schedule_event(time(), 'every_minute', 'autoseo_auto_sync');
+                }
+                
                 delete_option('autoseo_show_setup_wizard');
                 $setup_complete = true;
 
@@ -1622,7 +1660,7 @@ class AutoSEO_Plugin {
 
     /**
      * Inject infographic image into post content
-     * Inserts the infographic image after the first paragraph
+     * Inserts the infographic image before the middle H2 heading (matching Laravel placement)
      */
     public function inject_infographic_image_into_content($content) {
         // Only run on single post pages
@@ -1657,17 +1695,26 @@ class AutoSEO_Plugin {
         // Wrap the infographic in a container
         $infographic_container = '<div class="autoseo-infographic-container">' . $infographic_html . '</div>';
 
-        // Insert after first paragraph
-        // Look for the first closing </p> tag
-        $first_paragraph_end = strpos($content, '</p>');
+        // Insert before the middle H2 heading (matching Laravel ArticleController::insertInfographicHalfway)
+        // Use regex to find all H2 headings only (not H3)
+        preg_match_all('/<h2[^>]*>.*?<\/h2>/is', $content, $matches, PREG_OFFSET_CAPTURE);
         
-        if ($first_paragraph_end !== false) {
-            // Insert after first paragraph
-            $content = substr_replace($content, '</p>' . $infographic_container, $first_paragraph_end, 4);
-        } else {
-            // If no paragraph found, prepend to content
-            $content = $infographic_container . $content;
+        // If no H2 headings found, just append at the end
+        if (empty($matches[0])) {
+            return $content . $infographic_container;
         }
+        
+        // Find the H2 heading closest to the middle
+        $headings = $matches[0];
+        $middle_index = (int) floor(count($headings) / 2);
+        
+        // Get the position of the middle H2 heading
+        $insert_position = $headings[$middle_index][1];
+        
+        // Insert the infographic before the middle H2 heading
+        $content = substr($content, 0, $insert_position) . 
+                   $infographic_container . 
+                   substr($content, $insert_position);
 
         return $content;
     }

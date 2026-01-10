@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.21
+Stable tag: 1.3.22
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -110,6 +110,10 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 4. Article Preview - Review content before publishing
 
 == Changelog ==
+
+= 1.3.22 =
+* FIXED: Infographic now appears in the middle of articles (before middle H2) matching the dashboard preview
+* NEW: Adaptive sync schedule - syncs every minute for first 10 min, every 5 min for first hour, then hourly
 
 = 1.3.21 =
 * FIXED: YouTube video embeds now display correctly (iframes no longer stripped by WordPress)
