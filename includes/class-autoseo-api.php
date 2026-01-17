@@ -160,7 +160,12 @@ class AutoSEO_API {
                     }
                 }
 
+                // Check if article already published to WordPress (has a post_id)
+                $is_already_published = $existing && !empty($existing->post_id);
+                
                 // Prepare article data
+                // If already published, keep 'published' status to avoid re-triggering publish_article()
+                // which could create duplicates if the title has changed
                 $article_data = array(
                     'autoseo_id' => $article['id'],
                     'title' => $article['title'],
@@ -174,12 +179,12 @@ class AutoSEO_API {
                     'hero_image_url' => $article['hero_image_url'] ?? null,
                     'infographic_html' => $article['infographic_html'] ?? null,
                     'infographic_image_url' => $article['infographic_image_url'] ?? null,
-                    'status' => 'pending',
+                    'status' => $is_already_published ? 'published' : 'pending',
                     'synced_at' => current_time('mysql'),
                 );
 
                 if ($existing) {
-                    // Update existing article
+                    // Update existing article in sync table
                     $update_result = $wpdb->update(
                         $table_name,
                         $article_data,
@@ -192,6 +197,54 @@ class AutoSEO_API {
                         $this->log_debug('Database update failed: ' . $wpdb->last_error);
                         $errors[] = sprintf('Database update failed for article "%s": %s', $article['title'], $wpdb->last_error);
                         continue;
+                    }
+                    
+                    // If already published, directly update the WordPress post
+                    // This prevents duplicate creation when title changes
+                    if ($is_already_published) {
+                        $wp_post = get_post($existing->post_id);
+                        if ($wp_post && $wp_post->post_status !== 'trash') {
+                            $publisher = new AutoSEO_Publisher();
+                            // Refresh the article data from database to include updated content
+                            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                            $refreshed_article = $wpdb->get_row($wpdb->prepare(
+                                "SELECT * FROM {$table_name} WHERE id = %d",
+                                $existing->id
+                            ));
+                            $update_result = $publisher->update_existing_article($existing->id, $refreshed_article, $wp_post);
+                            if (!is_wp_error($update_result)) {
+                                $synced_count++;
+                                $this->log_debug(sprintf(
+                                    'Updated existing WordPress post %d for article "%s"',
+                                    $existing->post_id,
+                                    $article['title']
+                                ));
+                            } else {
+                                $errors[] = sprintf(
+                                    /* translators: 1: article title, 2: error message */
+                                    __('Failed to update article "%1$s": %2$s', 'getautoseo-ai-content-publisher'),
+                                    $article['title'],
+                                    $update_result->get_error_message()
+                                );
+                            }
+                        } else {
+                            // Post was trashed or doesn't exist, treat as new
+                            $this->log_debug(sprintf(
+                                'WordPress post %d for article "%s" was trashed/deleted, will republish',
+                                $existing->post_id,
+                                $article['title']
+                            ));
+                            // Clear the post_id and mark as pending for republishing
+                            $wpdb->update(
+                                $table_name,
+                                array('post_id' => null, 'status' => 'pending'),
+                                array('id' => $existing->id),
+                                array('%s', '%s'),
+                                array('%d')
+                            );
+                            // Fall through to publish logic below
+                            $article_data['status'] = 'pending';
+                        }
                     }
                 } else {
                     // Insert new article
@@ -208,7 +261,7 @@ class AutoSEO_API {
                     }
                 }
 
-                // Auto-publish the article if it's in 'pending' status
+                // Auto-publish NEW articles (not already published ones)
                 if ($article_data['status'] === 'pending') {
                     $article_table_id = $existing ? $existing->id : $wpdb->insert_id;
                     

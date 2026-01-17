@@ -314,7 +314,7 @@ class AutoSEO_Publisher {
      * @param WP_Post $existing_post Existing WordPress post
      * @return array|WP_Error
      */
-    private function update_existing_article($article_table_id, $article, $existing_post) {
+    public function update_existing_article($article_table_id, $article, $existing_post) {
         global $wpdb;
 
         $table_name = $wpdb->prefix . 'autoseo_articles';

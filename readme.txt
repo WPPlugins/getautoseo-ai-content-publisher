@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.22
+Stable tag: 1.3.23
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -110,6 +110,11 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 4. Article Preview - Review content before publishing
 
 == Changelog ==
+
+= 1.3.23 =
+* FIXED: Duplicate post creation when editing article titles - articles with changed titles now correctly update the existing WordPress post instead of creating a new one
+* IMPROVED: Sync logic now properly identifies already-published articles and updates them directly by post ID
+* IMPROVED: Status handling prevents unnecessary re-publishing of already published content
 
 = 1.3.22 =
 * FIXED: Infographic now appears in the middle of articles (before middle H2) matching the dashboard preview
