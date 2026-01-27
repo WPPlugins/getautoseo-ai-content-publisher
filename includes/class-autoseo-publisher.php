@@ -204,6 +204,11 @@ class AutoSEO_Publisher {
             update_post_meta($post_id, '_autoseo_keywords', $keywords_array);
         }
 
+        // Store markdown content for LLM-friendly .md URLs
+        if (!empty($article->content_markdown)) {
+            update_post_meta($post_id, '_autoseo_content_markdown', $article->content_markdown);
+        }
+
         // Store meta description and keywords for SEO
         $this->set_seo_meta_fields($post_id, $article);
 
@@ -508,6 +513,11 @@ class AutoSEO_Publisher {
             $keywords_array = explode(',', $article->keywords);
             $keywords_array = array_map('trim', $keywords_array);
             update_post_meta($existing_post->ID, '_autoseo_keywords', $keywords_array);
+        }
+
+        // Update markdown content for LLM-friendly .md URLs
+        if (!empty($article->content_markdown)) {
+            update_post_meta($existing_post->ID, '_autoseo_content_markdown', $article->content_markdown);
         }
 
         // Update meta description and keywords for SEO

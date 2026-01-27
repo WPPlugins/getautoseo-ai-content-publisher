@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.23
+Stable tag: 1.3.26
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -110,6 +110,19 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 4. Article Preview - Review content before publishing
 
 == Changelog ==
+
+= 1.3.26 =
+* FIXED: .md URL handling for WordPress subdirectory installations (e.g., /blog/)
+
+= 1.3.25 =
+* FIXED: Database migration now runs reliably on every admin load (idempotent migrations)
+* FIXED: content_markdown column creation that was skipped in some upgrade scenarios
+
+= 1.3.24 =
+* NEW: LLM-friendly markdown URLs - Access any AutoSEO article in markdown format by appending .md to the URL
+* NEW: Follows llms.txt specification for AI/LLM content discovery
+* NEW: Markdown output includes title, meta description, keywords, and original markdown content
+* IMPROVED: Articles now sync with original markdown content alongside HTML
 
 = 1.3.23 =
 * FIXED: Duplicate post creation when editing article titles - articles with changed titles now correctly update the existing WordPress post instead of creating a new one

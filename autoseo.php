@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.23
+ * Version: 1.3.26
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.23');
+define('AUTOSEO_VERSION', '1.3.26');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -93,6 +93,10 @@ class AutoSEO_Plugin {
         add_action('admin_init', array($this, 'check_setup_wizard'));
         add_action('admin_menu', array($this, 'add_setup_menu'));
         add_action('wp_enqueue_scripts', array($this, 'enqueue_frontend_scripts'));
+
+        // LLM-friendly .md URL support
+        add_action('init', array($this, 'register_md_rewrite_rules'));
+        add_action('template_redirect', array($this, 'handle_md_url_request'));
 
         // REST API endpoints
         add_action('rest_api_init', array($this, 'register_rest_routes'));
@@ -456,16 +460,18 @@ class AutoSEO_Plugin {
     public function check_plugin_upgrade() {
         $installed_version = get_option('autoseo_db_version', '1.0.0');
         
-        // If installed version is less than current, run migrations
+        // ALWAYS run idempotent migrations (they check if column exists first)
+        // This ensures columns are added even if version was updated before migration code existed
+        $this->add_featured_image_column();
+        $this->add_hero_image_column();
+        $this->add_infographic_column();
+        $this->add_infographic_image_column();
+        $this->add_meta_description_columns();
+        $this->add_wordpress_tags_column();
+        $this->add_content_markdown_column();
+        
+        // If installed version is less than current, log the upgrade
         if (version_compare($installed_version, AUTOSEO_VERSION, '<')) {
-            // Run database migrations for new columns
-            $this->add_featured_image_column();
-            $this->add_hero_image_column();
-            $this->add_infographic_column();
-            $this->add_infographic_image_column();
-            $this->add_meta_description_columns();
-            $this->add_wordpress_tags_column();
-            
             // Update the stored version
             update_option('autoseo_db_version', AUTOSEO_VERSION);
             
@@ -791,6 +797,9 @@ class AutoSEO_Plugin {
         // Add meta_description, meta_keywords, and wordpress_tags columns if they don't exist (for existing installations)
         $this->add_meta_description_columns();
         $this->add_wordpress_tags_column();
+        
+        // Add content_markdown column for LLM-friendly .md URLs
+        $this->add_content_markdown_column();
 
         // Settings table for plugin-specific settings
         $settings_table = $wpdb->prefix . 'autoseo_settings';
@@ -975,6 +984,38 @@ class AutoSEO_Plugin {
             if ($result === false) {
                 // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
                 error_log('[AutoSEO] Failed to add wordpress_tags column: ' . $wpdb->last_error);
+            }
+        }
+    }
+
+    /**
+     * Add content_markdown column to existing installations
+     * This stores the original markdown content for LLM-friendly .md URLs
+     */
+    private function add_content_markdown_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // Check if content_markdown column already exists
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'content_markdown'
+        ));
+
+        if (empty($column_exists)) {
+            // Add the content_markdown column (LONGTEXT to match content column)
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $result = $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN content_markdown LONGTEXT"
+            );
+            if ($result === false) {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Failed to add content_markdown column: ' . $wpdb->last_error);
+            } else {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Added content_markdown column for LLM-friendly .md URLs');
             }
         }
     }
@@ -1717,6 +1758,200 @@ class AutoSEO_Plugin {
                    substr($content, $insert_position);
 
         return $content;
+    }
+
+    /**
+     * Register rewrite rules for .md URL support
+     * This enables LLM-friendly markdown versions of AutoSEO articles
+     * Following the llms.txt specification: https://llmstxt.org/
+     */
+    public function register_md_rewrite_rules() {
+        // Add query var for .md detection
+        add_rewrite_tag('%autoseo_md%', '([0-1])');
+    }
+
+    /**
+     * Handle .md URL requests and serve markdown content
+     * When a URL like /blog/my-article.md is requested, serve the markdown version
+     */
+    public function handle_md_url_request() {
+        // Get the current request URI
+        $request_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
+        
+        // Check if this is a .md request
+        if (!preg_match('/\.md$/', $request_uri)) {
+            return;
+        }
+
+        // Remove .md suffix to get the original URL
+        $original_uri = preg_replace('/\.md$/', '', $request_uri);
+        
+        // Remove query string if present
+        $original_uri = strtok($original_uri, '?');
+        
+        // Handle subdirectory installations (e.g., /blog/)
+        // home_url() already includes the subdirectory, so we need to extract just the slug
+        $home_path = wp_parse_url(home_url(), PHP_URL_PATH);
+        if ($home_path && $home_path !== '/') {
+            // Remove the home path prefix from the request URI to avoid duplication
+            $home_path = rtrim($home_path, '/');
+            if (strpos($original_uri, $home_path) === 0) {
+                $original_uri = substr($original_uri, strlen($home_path));
+            }
+        }
+        
+        // Try to find the post by URL
+        $post_id = url_to_postid(home_url($original_uri));
+        
+        // If not found, try common permalink variations
+        if (!$post_id) {
+            // Try without trailing slash
+            $post_id = url_to_postid(home_url(rtrim($original_uri, '/')));
+        }
+        if (!$post_id) {
+            // Try with trailing slash
+            $post_id = url_to_postid(home_url(trailingslashit($original_uri)));
+        }
+        
+        // Also handle .html.md pattern (per llms.txt spec)
+        if (!$post_id && preg_match('/\.html$/', $original_uri)) {
+            $original_uri = preg_replace('/\.html$/', '', $original_uri);
+            $post_id = url_to_postid(home_url($original_uri));
+        }
+        
+        if (!$post_id) {
+            // No matching post found - return 404
+            status_header(404);
+            echo '# 404 Not Found' . "\n\n";
+            echo 'The requested article was not found.';
+            exit;
+        }
+
+        // Check if this is an AutoSEO article
+        if (!$this->is_autoseo_article($post_id)) {
+            // Not an AutoSEO article - return 404 for .md version
+            status_header(404);
+            echo '# 404 Not Found' . "\n\n";
+            echo 'Markdown version is only available for AutoSEO articles.';
+            exit;
+        }
+
+        // Get the markdown content
+        $markdown_content = get_post_meta($post_id, '_autoseo_content_markdown', true);
+        
+        if (empty($markdown_content)) {
+            // No markdown content stored - return 404
+            status_header(404);
+            echo '# 404 Not Found' . "\n\n";
+            echo 'Markdown version is not available for this article.';
+            exit;
+        }
+
+        // Get post data for additional context
+        $post = get_post($post_id);
+        
+        // Set proper headers for markdown
+        status_header(200);
+        header('Content-Type: text/markdown; charset=utf-8');
+        header('X-Content-Type-Options: nosniff');
+        header('Cache-Control: public, max-age=86400'); // Cache for 1 day
+        
+        // Output the markdown with metadata header (following llms.txt format)
+        echo '# ' . esc_html($post->post_title) . "\n\n";
+        
+        // Add metadata as blockquote (per llms.txt spec)
+        $meta_description = get_post_meta($post_id, '_autoseo_meta_description', true);
+        if (!empty($meta_description)) {
+            echo '> ' . esc_html($meta_description) . "\n\n";
+        }
+        
+        // Add article info
+        echo '---' . "\n";
+        echo 'Published: ' . get_the_date('Y-m-d', $post_id) . "\n";
+        $keywords = get_post_meta($post_id, '_autoseo_keywords', true);
+        if (!empty($keywords) && is_array($keywords)) {
+            echo 'Keywords: ' . esc_html(implode(', ', $keywords)) . "\n";
+        }
+        echo 'Source: ' . esc_url(get_permalink($post_id)) . "\n";
+        echo '---' . "\n\n";
+        
+        // Convert HTML to markdown if content appears to be HTML
+        if (strpos($markdown_content, '<p>') !== false || strpos($markdown_content, '<h') !== false) {
+            $markdown_content = $this->convert_html_to_markdown($markdown_content);
+        }
+        
+        // Output the actual markdown content
+        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Markdown content is intentionally raw
+        echo $markdown_content;
+        
+        exit;
+    }
+
+    /**
+     * Convert HTML content to Markdown format
+     * For LLM-friendly .md URLs following llms.txt specification
+     * 
+     * @param string $html HTML content to convert
+     * @return string Markdown content
+     */
+    private function convert_html_to_markdown($html) {
+        $markdown = $html;
+        
+        // Normalize line breaks
+        $markdown = str_replace(array("\r\n", "\r"), "\n", $markdown);
+        
+        // Convert headings (h1-h6)
+        for ($i = 6; $i >= 1; $i--) {
+            $prefix = str_repeat('#', $i);
+            $markdown = preg_replace('/<h' . $i . '[^>]*>(.*?)<\/h' . $i . '>/is', "\n" . $prefix . ' $1' . "\n", $markdown);
+        }
+        
+        // Convert paragraphs
+        $markdown = preg_replace('/<p[^>]*>(.*?)<\/p>/is', "\n$1\n", $markdown);
+        
+        // Convert bold
+        $markdown = preg_replace('/<strong[^>]*>(.*?)<\/strong>/is', '**$1**', $markdown);
+        $markdown = preg_replace('/<b[^>]*>(.*?)<\/b>/is', '**$1**', $markdown);
+        
+        // Convert italic
+        $markdown = preg_replace('/<em[^>]*>(.*?)<\/em>/is', '*$1*', $markdown);
+        $markdown = preg_replace('/<i[^>]*>(.*?)<\/i>/is', '*$1*', $markdown);
+        
+        // Convert links
+        $markdown = preg_replace('/<a[^>]*href=["\']([^"\']*)["\'][^>]*>(.*?)<\/a>/is', '[$2]($1)', $markdown);
+        
+        // Convert unordered lists
+        $markdown = preg_replace('/<ul[^>]*>(.*?)<\/ul>/is', "\n$1\n", $markdown);
+        $markdown = preg_replace('/<li[^>]*>(.*?)<\/li>/is', "- $1\n", $markdown);
+        
+        // Convert ordered lists
+        $markdown = preg_replace('/<ol[^>]*>(.*?)<\/ol>/is', "\n$1\n", $markdown);
+        // Note: Ordered lists get converted to unordered for simplicity
+        
+        // Convert blockquotes
+        $markdown = preg_replace('/<blockquote[^>]*>(.*?)<\/blockquote>/is', "\n> $1\n", $markdown);
+        
+        // Convert code blocks
+        $markdown = preg_replace('/<pre[^>]*><code[^>]*>(.*?)<\/code><\/pre>/is', "\n```\n$1\n```\n", $markdown);
+        $markdown = preg_replace('/<code[^>]*>(.*?)<\/code>/is', '`$1`', $markdown);
+        
+        // Convert line breaks
+        $markdown = preg_replace('/<br\s*\/?>/i', "\n", $markdown);
+        
+        // Convert horizontal rules
+        $markdown = preg_replace('/<hr\s*\/?>/i', "\n---\n", $markdown);
+        
+        // Remove remaining HTML tags
+        $markdown = wp_strip_all_tags($markdown);
+        
+        // Decode HTML entities
+        $markdown = html_entity_decode($markdown, ENT_QUOTES, 'UTF-8');
+        
+        // Clean up excessive whitespace
+        $markdown = preg_replace('/\n{3,}/', "\n\n", $markdown);
+        $markdown = trim($markdown);
+        
+        return $markdown;
     }
 }
 

@@ -140,6 +140,7 @@ class AutoSEO_API {
                                     'post_id' => $existing_post->ID,
                                     'title' => $article['title'],
                                     'content' => $article['content'],
+                                    'content_markdown' => $article['content_markdown'] ?? null, // Original markdown for LLM-friendly .md URLs
                                     'excerpt' => $article['excerpt'] ?? '',
                                     'keywords' => is_array($article['keywords']) ? implode(',', $article['keywords']) : '',
                                     'meta_description' => $article['meta_description'] ?? null,
@@ -152,7 +153,7 @@ class AutoSEO_API {
                                     'status' => 'linked', // Special status to indicate it's linked to existing post
                                     'synced_at' => current_time('mysql'),
                                 ),
-                                array('%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                                array('%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
                             );
                         }
                         
@@ -170,6 +171,7 @@ class AutoSEO_API {
                     'autoseo_id' => $article['id'],
                     'title' => $article['title'],
                     'content' => $article['content'],
+                    'content_markdown' => $article['content_markdown'] ?? null, // Original markdown for LLM-friendly .md URLs
                     'excerpt' => $article['excerpt'] ?? '',
                     'keywords' => is_array($article['keywords']) ? implode(',', $article['keywords']) : '',
                     'meta_description' => $article['meta_description'] ?? null,
@@ -189,7 +191,7 @@ class AutoSEO_API {
                         $table_name,
                         $article_data,
                         array('autoseo_id' => $article['id']),
-                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
                         array('%s')
                     );
                     
@@ -251,7 +253,7 @@ class AutoSEO_API {
                     $insert_result = $wpdb->insert(
                         $table_name,
                         $article_data,
-                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
                     );
                     
                     if ($insert_result === false) {
