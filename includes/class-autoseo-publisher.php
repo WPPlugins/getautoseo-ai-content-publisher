@@ -135,6 +135,20 @@ class AutoSEO_Publisher {
                 '_autoseo_managed' => '1',
             ),
         );
+        
+        // Set the post date to the intended publication date from AutoSEO
+        // This ensures blog posts show the correct date instead of the sync time
+        if (!empty($article->intended_published_at)) {
+            // intended_published_at is stored in UTC/GMT format
+            $post_data['post_date_gmt'] = $article->intended_published_at;
+            // Convert GMT to local time for post_date
+            $post_data['post_date'] = get_date_from_gmt($article->intended_published_at);
+            $this->log_debug(sprintf(
+                'Setting post date from AutoSEO: GMT=%s, Local=%s',
+                $article->intended_published_at,
+                $post_data['post_date']
+            ));
+        }
 
         // Handle hero image (preferred for featured image)
         $featured_image_id = null;

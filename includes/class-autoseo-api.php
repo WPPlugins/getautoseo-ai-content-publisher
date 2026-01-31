@@ -167,6 +167,18 @@ class AutoSEO_API {
                 // Prepare article data
                 // If already published, keep 'published' status to avoid re-triggering publish_article()
                 // which could create duplicates if the title has changed
+                
+                // Parse the intended publication date from the API
+                // This is the date the article should show as published on WordPress
+                $intended_published_at = null;
+                if (!empty($article['published_at'])) {
+                    // Convert ISO 8601 date to MySQL format in WordPress timezone
+                    $timestamp = strtotime($article['published_at']);
+                    if ($timestamp) {
+                        $intended_published_at = gmdate('Y-m-d H:i:s', $timestamp);
+                    }
+                }
+                
                 $article_data = array(
                     'autoseo_id' => $article['id'],
                     'title' => $article['title'],
@@ -183,6 +195,7 @@ class AutoSEO_API {
                     'infographic_image_url' => $article['infographic_image_url'] ?? null,
                     'status' => $is_already_published ? 'published' : 'pending',
                     'synced_at' => current_time('mysql'),
+                    'intended_published_at' => $intended_published_at, // Store the intended publication date from AutoSEO
                 );
 
                 if ($existing) {
@@ -191,7 +204,7 @@ class AutoSEO_API {
                         $table_name,
                         $article_data,
                         array('autoseo_id' => $article['id']),
-                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
                         array('%s')
                     );
                     
@@ -253,7 +266,7 @@ class AutoSEO_API {
                     $insert_result = $wpdb->insert(
                         $table_name,
                         $article_data,
-                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
                     );
                     
                     if ($insert_result === false) {

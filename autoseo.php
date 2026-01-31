@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.26
+ * Version: 1.3.27
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.26');
+define('AUTOSEO_VERSION', '1.3.27');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -800,6 +800,9 @@ class AutoSEO_Plugin {
         
         // Add content_markdown column for LLM-friendly .md URLs
         $this->add_content_markdown_column();
+        
+        // Add intended_published_at column for correct publication dates
+        $this->add_intended_published_at_column();
 
         // Settings table for plugin-specific settings
         $settings_table = $wpdb->prefix . 'autoseo_settings';
@@ -1016,6 +1019,39 @@ class AutoSEO_Plugin {
             } else {
                 // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
                 error_log('[AutoSEO] Added content_markdown column for LLM-friendly .md URLs');
+            }
+        }
+    }
+
+    /**
+     * Add intended_published_at column to existing installations
+     * This column stores the publication date from AutoSEO so WordPress posts
+     * can be created with the correct date instead of the sync time
+     */
+    private function add_intended_published_at_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // Check if intended_published_at column already exists
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'intended_published_at'
+        ));
+
+        if (empty($column_exists)) {
+            // Add the intended_published_at column (DATETIME to store the intended publication date)
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $result = $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN intended_published_at DATETIME DEFAULT NULL"
+            );
+            if ($result === false) {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Failed to add intended_published_at column: ' . $wpdb->last_error);
+            } else {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Added intended_published_at column for correct publication dates');
             }
         }
     }
@@ -1750,9 +1786,13 @@ class AutoSEO_Plugin {
         $middle_index = (int) floor(count($headings) / 2);
         
         // Get the position of the middle H2 heading
+        // Note: preg_match_all returns byte offsets, so we need to use substr() here
+        // (not mb_substr) because the offset is in bytes. This is actually safe
+        // because we're splitting at the exact byte position the regex found.
         $insert_position = $headings[$middle_index][1];
         
         // Insert the infographic before the middle H2 heading
+        // Using substr() is safe here because $insert_position is a byte offset from preg_match_all
         $content = substr($content, 0, $insert_position) . 
                    $infographic_container . 
                    substr($content, $insert_position);

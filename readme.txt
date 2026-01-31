@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.26
+Stable tag: 1.3.27
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -110,6 +110,11 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 4. Article Preview - Review content before publishing
 
 == Changelog ==
+
+= 1.3.27 =
+* FIXED: Publication date bug - WordPress posts now use the correct intended publication date from AutoSEO instead of the sync time
+* NEW: Articles synced in batches no longer get identical timestamps
+* IMPROVED: Delayed publish articles now retain their scheduled publication date
 
 = 1.3.26 =
 * FIXED: .md URL handling for WordPress subdirectory installations (e.g., /blog/)
