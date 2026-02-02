@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.28
+ * Version: 1.3.30
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.28');
+define('AUTOSEO_VERSION', '1.3.30');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -86,6 +86,7 @@ class AutoSEO_Plugin {
         add_action('init', array($this, 'init'));
         add_action('admin_init', array($this, 'admin_init'));
         add_action('admin_init', array($this, 'check_plugin_upgrade'));
+        add_action('admin_init', array($this, 'maybe_auto_verify_on_activation'));
         add_action('admin_menu', array($this, 'add_admin_menu'));
         add_action('admin_enqueue_scripts', array($this, 'enqueue_admin_scripts'));
 
@@ -107,6 +108,7 @@ class AutoSEO_Plugin {
         add_action('wp_ajax_autoseo_sync_articles', array($this, 'ajax_sync_articles'));
         add_action('wp_ajax_autoseo_publish_article', array($this, 'ajax_publish_article'));
         add_action('wp_ajax_autoseo_toggle_debug', array($this, 'ajax_toggle_debug'));
+        add_action('wp_ajax_autoseo_auto_verify', array($this, 'ajax_attempt_auto_verification'));
 
         // Prevent editing of AutoSEO articles through user capabilities
         add_action('admin_notices', array($this, 'show_autoseo_edit_notice'));
@@ -445,9 +447,10 @@ class AutoSEO_Plugin {
         add_option('autoseo_author_id', get_current_user_id());
         add_option('autoseo_debug_mode', '1'); // Enable debug mode by default
 
-        // Check if API key is configured, if not redirect to setup
+        // If no API key, schedule auto-verification attempt on next admin page load
+        // We can't do HTTP requests during activation, so we defer to admin_init
         if (empty(get_option('autoseo_api_key'))) {
-            add_option('autoseo_show_setup_wizard', '1');
+            update_option('autoseo_pending_auto_verification', '1');
         }
 
         // Flush rewrite rules
@@ -481,6 +484,54 @@ class AutoSEO_Plugin {
                 // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
                 error_log('[AutoSEO] Plugin upgraded from ' . $installed_version . ' to ' . AUTOSEO_VERSION);
             }
+        }
+    }
+
+    /**
+     * Attempt auto-verification on first admin page load after activation
+     * This runs once after plugin activation to try keyless verification
+     */
+    public function maybe_auto_verify_on_activation() {
+        // Check if we have a pending auto-verification
+        if (get_option('autoseo_pending_auto_verification') !== '1') {
+            return;
+        }
+        
+        // Already have an API key? No need to verify
+        if (!empty(get_option('autoseo_api_key'))) {
+            delete_option('autoseo_pending_auto_verification');
+            return;
+        }
+        
+        // Clear the flag immediately to prevent multiple attempts
+        delete_option('autoseo_pending_auto_verification');
+        
+        $this->log_debug('Attempting auto-verification on first load after activation');
+        
+        // Attempt auto-verification
+        $result = $this->attempt_auto_verification();
+        
+        if (!is_wp_error($result) && isset($result['success']) && $result['success']) {
+            // Success! API key was stored by attempt_auto_verification()
+            $this->log_debug('Auto-verification successful on activation!');
+            
+            // Trigger initial article sync
+            $api = new AutoSEO_API();
+            $sync_result = $api->sync_articles();
+            
+            if (!is_wp_error($sync_result)) {
+                $this->log_debug('Initial sync completed: ' . ($sync_result['synced_count'] ?? 0) . ' articles');
+            }
+            
+            // Redirect to dashboard with success message
+            if (!headers_sent()) {
+                wp_safe_redirect(admin_url('admin.php?page=autoseo&auto_verified=1'));
+                exit;
+            }
+        } else {
+            // Failed - show the setup wizard
+            $this->log_debug('Auto-verification failed on activation: ' . (is_wp_error($result) ? $result->get_error_message() : 'Unknown error'));
+            update_option('autoseo_show_setup_wizard', '1');
         }
     }
 
@@ -538,7 +589,11 @@ class AutoSEO_Plugin {
         $setup_complete = false;
         $sync_result = null;
         $synced_count = 0;
+        $auto_verify_result = null;
+        $show_manual_form = true; // Default to showing manual form
         
+        // Check if auto-verification was requested via AJAX (handled separately)
+        // Or if manual API key was submitted
         if (isset($_POST['autoseo_api_key']) && isset($_POST['autoseo_setup_nonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['autoseo_setup_nonce'])), 'autoseo_setup')) {
             $api_key = sanitize_text_field(wp_unslash($_POST['autoseo_api_key']));
             if (!empty($api_key)) {
@@ -666,7 +721,9 @@ class AutoSEO_Plugin {
             return;
         }
 
-        // Show setup form
+        // Show setup form with auto-verification
+        $site_url = site_url();
+        $is_localhost = (strpos($site_url, 'localhost') !== false || strpos($site_url, '127.0.0.1') !== false);
         ?>
         <div class="wrap">
             <div style="max-width: 600px; margin: 50px auto; padding: 40px; background: #fff; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.1);">
@@ -679,43 +736,98 @@ class AutoSEO_Plugin {
                     </p>
                 </div>
 
-                <form method="post" action="">
-                    <?php wp_nonce_field('autoseo_setup', 'autoseo_setup_nonce'); ?>
-
-                    <div style="margin-bottom: 25px;">
-                        <label for="autoseo_api_key" style="display: block; margin-bottom: 8px; font-weight: 600; color: #374151;">
-                            <?php esc_html_e('Your AutoSEO API Key', 'getautoseo-ai-content-publisher'); ?>
-                        </label>
-                        <input type="text"
-                               id="autoseo_api_key"
-                               name="autoseo_api_key"
-                               value="<?php echo esc_attr(get_option('autoseo_api_key', '')); ?>"
-                               placeholder="Enter your API key here..."
-                               style="width: 100%; padding: 12px 16px; border: 2px solid #e5e7eb; border-radius: 6px; font-size: 16px; transition: border-color 0.2s;"
-                               onfocus="this.style.borderColor='#3b82f6'"
-                               onblur="this.style.borderColor='#e5e7eb'"
-                               required>
-                        <p style="margin-top: 8px; color: #6b7280; font-size: 14px;">
-                            <?php esc_html_e('You can find your API key in your AutoSEO dashboard under Settings > API Keys.', 'getautoseo-ai-content-publisher'); ?>
-                        </p>
+                <?php if (!$is_localhost): ?>
+                <!-- Auto-Verification Section -->
+                <div id="autoseo-auto-verify-section">
+                    <div style="background: linear-gradient(135deg, #eff6ff, #dbeafe); border: 2px solid #3b82f6; border-radius: 12px; padding: 24px; margin-bottom: 25px; text-align: center;">
+                        <div id="auto-verify-loading" style="display: block;">
+                            <div style="margin-bottom: 16px;">
+                                <svg style="width: 48px; height: 48px; margin: 0 auto; animation: spin 1s linear infinite;" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10" stroke-opacity="0.25"></circle>
+                                    <path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"></path>
+                                </svg>
+                            </div>
+                            <h3 style="margin: 0 0 8px 0; color: #1e40af; font-size: 18px;">
+                                <?php esc_html_e('Connecting to AutoSEO...', 'getautoseo-ai-content-publisher'); ?>
+                            </h3>
+                            <p style="margin: 0; color: #3b82f6; font-size: 14px;">
+                                <?php esc_html_e('We\'re trying to verify your plugin automatically. This may take a few seconds.', 'getautoseo-ai-content-publisher'); ?>
+                            </p>
+                        </div>
+                        
+                        <div id="auto-verify-success" style="display: none;">
+                            <div style="width: 64px; height: 64px; background: #10b981; border-radius: 50%; margin: 0 auto 16px; display: flex; align-items: center; justify-content: center;">
+                                <svg style="width: 36px; height: 36px; color: white;" fill="currentColor" viewBox="0 0 20 20">
+                                    <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"></path>
+                                </svg>
+                            </div>
+                            <h3 style="margin: 0 0 8px 0; color: #047857; font-size: 20px;">
+                                <?php esc_html_e('Connected Successfully!', 'getautoseo-ai-content-publisher'); ?>
+                            </h3>
+                            <p id="auto-verify-site-name" style="margin: 0 0 16px 0; color: #059669; font-size: 14px;"></p>
+                            <p style="margin: 0; color: #6b7280; font-size: 14px;">
+                                <?php esc_html_e('Syncing your articles now...', 'getautoseo-ai-content-publisher'); ?>
+                            </p>
+                        </div>
+                        
+                        <div id="auto-verify-failed" style="display: none;">
+                            <div style="margin-bottom: 12px;">
+                                <svg style="width: 48px; height: 48px; color: #f59e0b;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
+                                </svg>
+                            </div>
+                            <h3 style="margin: 0 0 8px 0; color: #92400e; font-size: 16px;">
+                                <?php esc_html_e('Auto-Connect Not Available', 'getautoseo-ai-content-publisher'); ?>
+                            </h3>
+                            <p id="auto-verify-error" style="margin: 0 0 12px 0; color: #b45309; font-size: 14px;"></p>
+                            <p style="margin: 0; color: #6b7280; font-size: 13px;">
+                                <?php esc_html_e('No problem! Just enter your API key below.', 'getautoseo-ai-content-publisher'); ?>
+                            </p>
+                        </div>
                     </div>
+                </div>
+                <?php endif; ?>
 
-                    <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 6px; padding: 16px; margin-bottom: 25px;">
-                        <h3 style="margin: 0 0 8px 0; color: #0c4a6e; font-size: 16px;">
-                            ✅ <?php esc_html_e('What\'s Already Configured', 'getautoseo-ai-content-publisher'); ?>
-                        </h3>
-                        <ul style="margin: 0; padding-left: 20px; color: #374151;">
-                            <li><?php esc_html_e('Articles will be published automatically when synced', 'getautoseo-ai-content-publisher'); ?></li>
-                            <li><?php esc_html_e('Plugin verification is ready to use', 'getautoseo-ai-content-publisher'); ?></li>
-                            <li><?php esc_html_e('Default category and author settings are configured', 'getautoseo-ai-content-publisher'); ?></li>
-                        </ul>
-                    </div>
+                <!-- Manual API Key Form (shown if auto-verify fails or for localhost) -->
+                <div id="autoseo-manual-form" style="<?php echo $is_localhost ? 'display: block;' : 'display: none;'; ?>">
+                    <form method="post" action="">
+                        <?php wp_nonce_field('autoseo_setup', 'autoseo_setup_nonce'); ?>
 
-                    <button type="submit"
-                            style="width: 100%; background: linear-gradient(135deg, #3b82f6, #1d4ed8); color: white; border: none; padding: 14px 24px; border-radius: 6px; font-size: 16px; font-weight: 600; cursor: pointer; transition: background 0.2s;">
-                        🎯 <?php esc_html_e('Complete Setup & Start Publishing', 'getautoseo-ai-content-publisher'); ?>
-                    </button>
-                </form>
+                        <div style="margin-bottom: 25px;">
+                            <label for="autoseo_api_key" style="display: block; margin-bottom: 8px; font-weight: 600; color: #374151;">
+                                <?php esc_html_e('Your AutoSEO API Key', 'getautoseo-ai-content-publisher'); ?>
+                            </label>
+                            <input type="text"
+                                   id="autoseo_api_key"
+                                   name="autoseo_api_key"
+                                   value="<?php echo esc_attr(get_option('autoseo_api_key', '')); ?>"
+                                   placeholder="Enter your API key here..."
+                                   style="width: 100%; padding: 12px 16px; border: 2px solid #e5e7eb; border-radius: 6px; font-size: 16px; transition: border-color 0.2s;"
+                                   onfocus="this.style.borderColor='#3b82f6'"
+                                   onblur="this.style.borderColor='#e5e7eb'"
+                                   required>
+                            <p style="margin-top: 8px; color: #6b7280; font-size: 14px;">
+                                <?php esc_html_e('You can find your API key in your AutoSEO dashboard under Integrations.', 'getautoseo-ai-content-publisher'); ?>
+                            </p>
+                        </div>
+
+                        <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 6px; padding: 16px; margin-bottom: 25px;">
+                            <h3 style="margin: 0 0 8px 0; color: #0c4a6e; font-size: 16px;">
+                                ✅ <?php esc_html_e('What\'s Already Configured', 'getautoseo-ai-content-publisher'); ?>
+                            </h3>
+                            <ul style="margin: 0; padding-left: 20px; color: #374151;">
+                                <li><?php esc_html_e('Articles will be published automatically when synced', 'getautoseo-ai-content-publisher'); ?></li>
+                                <li><?php esc_html_e('Plugin verification is ready to use', 'getautoseo-ai-content-publisher'); ?></li>
+                                <li><?php esc_html_e('Default category and author settings are configured', 'getautoseo-ai-content-publisher'); ?></li>
+                            </ul>
+                        </div>
+
+                        <button type="submit"
+                                style="width: 100%; background: linear-gradient(135deg, #3b82f6, #1d4ed8); color: white; border: none; padding: 14px 24px; border-radius: 6px; font-size: 16px; font-weight: 600; cursor: pointer; transition: background 0.2s;">
+                            🎯 <?php esc_html_e('Complete Setup & Start Publishing', 'getautoseo-ai-content-publisher'); ?>
+                        </button>
+                    </form>
+                </div>
 
                 <div style="text-align: center; margin-top: 20px;">
                     <p style="color: #9ca3af; font-size: 14px;">
@@ -724,9 +836,11 @@ class AutoSEO_Plugin {
                 </div>
             </div>
         </div>
-        <?php
-        // Add inline styles using wp_add_inline_style
-        $setup_inline_css = '
+        
+        <style>
+            @keyframes spin {
+                to { transform: rotate(360deg); }
+            }
             .wrap h1 {
                 font-size: 2.5em !important;
                 margin-bottom: 10px !important;
@@ -734,9 +848,79 @@ class AutoSEO_Plugin {
             .notice-info {
                 border-left-color: #3b82f6 !important;
             }
-        ';
-        wp_add_inline_style('wp-admin', $setup_inline_css);
-        ?><?php
+        </style>
+        
+        <?php if (!$is_localhost): ?>
+        <script>
+        (function() {
+            // Auto-verify on page load
+            document.addEventListener('DOMContentLoaded', function() {
+                attemptAutoVerification();
+            });
+            
+            function attemptAutoVerification() {
+                var loadingEl = document.getElementById('auto-verify-loading');
+                var successEl = document.getElementById('auto-verify-success');
+                var failedEl = document.getElementById('auto-verify-failed');
+                var errorMsgEl = document.getElementById('auto-verify-error');
+                var siteNameEl = document.getElementById('auto-verify-site-name');
+                var manualFormEl = document.getElementById('autoseo-manual-form');
+                var autoVerifySection = document.getElementById('autoseo-auto-verify-section');
+                
+                // Make the AJAX request
+                var formData = new FormData();
+                formData.append('action', 'autoseo_auto_verify');
+                formData.append('nonce', '<?php echo esc_js(wp_create_nonce('autoseo_ajax_nonce')); ?>');
+                
+                fetch('<?php echo esc_url(admin_url('admin-ajax.php')); ?>', {
+                    method: 'POST',
+                    body: formData,
+                    credentials: 'same-origin'
+                })
+                .then(function(response) {
+                    return response.json();
+                })
+                .then(function(data) {
+                    loadingEl.style.display = 'none';
+                    
+                    if (data.success) {
+                        // Success! Show success message and redirect
+                        successEl.style.display = 'block';
+                        if (data.data && data.data.site_name) {
+                            siteNameEl.textContent = 'Connected to: ' + data.data.site_name;
+                        }
+                        
+                        // Trigger article sync, then redirect
+                        setTimeout(function() {
+                            window.location.href = '<?php echo esc_url(admin_url('admin.php?page=autoseo&setup=complete')); ?>';
+                        }, 2000);
+                    } else {
+                        // Failed - show manual form
+                        failedEl.style.display = 'block';
+                        if (data.data && data.data.message) {
+                            errorMsgEl.textContent = data.data.message;
+                        } else {
+                            errorMsgEl.textContent = 'Could not connect automatically.';
+                        }
+                        
+                        // Show manual form after a short delay
+                        setTimeout(function() {
+                            manualFormEl.style.display = 'block';
+                        }, 500);
+                    }
+                })
+                .catch(function(error) {
+                    console.error('Auto-verification error:', error);
+                    loadingEl.style.display = 'none';
+                    failedEl.style.display = 'block';
+                    errorMsgEl.textContent = 'Network error. Please enter your API key manually.';
+                    manualFormEl.style.display = 'block';
+                });
+            }
+        })();
+        </script>
+        <?php endif; ?>
+        <?php
     }
 
     /**
@@ -1242,6 +1426,14 @@ class AutoSEO_Plugin {
      * Register REST API routes
      */
     public function register_rest_routes() {
+        // Handshake endpoint for keyless verification (PUBLIC - no auth required)
+        // This is called by the AutoSEO backend to verify the plugin is installed
+        register_rest_route('autoseo/v1', '/handshake', array(
+            'methods' => 'GET',
+            'callback' => array($this, 'rest_handshake_callback'),
+            'permission_callback' => '__return_true', // Public endpoint
+        ));
+
         register_rest_route('autoseo/v1', '/force-republish', array(
             'methods' => 'POST',
             'callback' => array($this, 'rest_force_republish'),
@@ -1314,6 +1506,171 @@ class AutoSEO_Plugin {
         }
 
         return true;
+    }
+
+    /**
+     * REST API handler for handshake verification callback
+     * 
+     * This endpoint is called by the AutoSEO backend to verify the plugin is installed.
+     * It's a PUBLIC endpoint - the security is that only the real WordPress site can respond.
+     * 
+     * @param WP_REST_Request $request
+     * @return WP_REST_Response
+     */
+    public function rest_handshake_callback($request) {
+        // Get the challenge token from the request header
+        $challenge_token = $request->get_header('X-AutoSEO-Challenge');
+        $site_id = $request->get_header('X-AutoSEO-Site-ID');
+        
+        $this->log_debug("Handshake callback received from AutoSEO backend");
+        $this->log_debug("Challenge token: " . ($challenge_token ? substr($challenge_token, 0, 10) . '...' : 'none'));
+        $this->log_debug("Site ID: " . ($site_id ?: 'none'));
+
+        // Verify the request is from AutoSEO backend (check User-Agent)
+        $user_agent = $request->get_header('User-Agent');
+        if (strpos($user_agent, 'AutoSEO-Handshake') === false) {
+            $this->log_debug("Handshake rejected - invalid User-Agent: " . $user_agent);
+            return new WP_REST_Response(array(
+                'success' => false,
+                'message' => 'Invalid request origin',
+            ), 403);
+        }
+
+        if (empty($challenge_token)) {
+            $this->log_debug("Handshake rejected - no challenge token");
+            return new WP_REST_Response(array(
+                'success' => false,
+                'message' => 'Challenge token required',
+            ), 400);
+        }
+
+        // Return the challenge token to prove we received it
+        // Also include plugin version and site URL for verification
+        $response = array(
+            'success' => true,
+            'challenge_response' => $challenge_token,
+            'plugin_version' => AUTOSEO_VERSION,
+            'site_url' => site_url(),
+            'wordpress_version' => get_bloginfo('version'),
+        );
+
+        $this->log_debug("Handshake successful - returning challenge response");
+
+        return new WP_REST_Response($response, 200);
+    }
+
+    /**
+     * Attempt automatic verification via handshake
+     * 
+     * Called when the plugin is activated or when API key is empty.
+     * Makes a request to the AutoSEO backend which will callback to verify.
+     * 
+     * @return array|WP_Error Result of the verification attempt
+     */
+    public function attempt_auto_verification() {
+        $site_url = site_url();
+        
+        $this->log_debug("Attempting auto-verification for: " . $site_url);
+
+        // Don't attempt for localhost or local development environments (backend can't reach them)
+        $local_patterns = array('localhost', '127.0.0.1', '.local', '.test', '.dev', '192.168.', '10.0.', '172.16.');
+        foreach ($local_patterns as $pattern) {
+            if (strpos($site_url, $pattern) !== false) {
+                $this->log_debug("Auto-verification skipped - local development environment detected: " . $pattern);
+                return new WP_Error('localhost', 'Auto-verification is not available for local development environments. Please enter your API key manually.');
+            }
+        }
+
+        $handshake_url = AUTOSEO_API_BASE_URL . '/plugin/initiate-handshake';
+
+        $response = wp_remote_post($handshake_url, array(
+            'headers' => array(
+                'Content-Type' => 'application/json',
+                'X-AutoSEO-Plugin-Version' => AUTOSEO_VERSION,
+            ),
+            'body' => wp_json_encode(array(
+                'site_url' => $site_url,
+            )),
+            'timeout' => 30, // Longer timeout - backend needs to callback to us
+        ));
+
+        if (is_wp_error($response)) {
+            $this->log_debug("Auto-verification failed - request error: " . $response->get_error_message());
+            return $response;
+        }
+
+        $status_code = wp_remote_retrieve_response_code($response);
+        $body = wp_remote_retrieve_body($response);
+        $data = json_decode($body, true);
+
+        $this->log_debug("Auto-verification response - status: " . $status_code);
+        $this->log_debug("Auto-verification response body: " . substr($body, 0, 500));
+
+        if ($status_code === 200 && isset($data['success']) && $data['success'] === true) {
+            // Success! We received the API key
+            if (isset($data['api_key'])) {
+                // Store the API key
+                update_option('autoseo_api_key', sanitize_text_field($data['api_key']));
+                
+                // Store verification timestamp
+                update_option('autoseo_auto_verified_at', current_time('mysql'));
+                
+                // Track when API key was set for adaptive sync
+                if (!get_option('autoseo_api_key_set_time')) {
+                    update_option('autoseo_api_key_set_time', time());
+                    
+                    // Schedule aggressive sync for new setup
+                    wp_clear_scheduled_hook('autoseo_auto_sync');
+                    wp_schedule_event(time(), 'every_minute', 'autoseo_auto_sync');
+                }
+                
+                // Hide setup wizard
+                delete_option('autoseo_show_setup_wizard');
+
+                $this->log_debug("Auto-verification successful! API key received and stored.");
+
+                return array(
+                    'success' => true,
+                    'message' => 'Plugin verified automatically!',
+                    'site_name' => $data['site_name'] ?? '',
+                );
+            }
+        }
+
+        // Failed - return error with details
+        $error_message = isset($data['message']) ? $data['message'] : 'Auto-verification failed';
+        $requires_api_key = isset($data['requires_api_key']) ? $data['requires_api_key'] : true;
+
+        $this->log_debug("Auto-verification failed: " . $error_message);
+
+        return new WP_Error(
+            'verification_failed',
+            $error_message,
+            array('requires_api_key' => $requires_api_key)
+        );
+    }
+
+    /**
+     * AJAX handler for attempting auto-verification
+     */
+    public function ajax_attempt_auto_verification() {
+        check_ajax_referer('autoseo_ajax_nonce', 'nonce');
+
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('message' => __('Insufficient permissions', 'getautoseo-ai-content-publisher')));
+            return;
+        }
+
+        $result = $this->attempt_auto_verification();
+
+        if (is_wp_error($result)) {
+            wp_send_json_error(array(
+                'message' => $result->get_error_message(),
+                'requires_api_key' => true,
+            ));
+        } else {
+            wp_send_json_success($result);
+        }
     }
 
     /**

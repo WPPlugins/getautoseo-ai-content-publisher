@@ -19,6 +19,28 @@ $autoseo_api_connection = empty(get_option('autoseo_api_key')) ? false : true;
         </div>
     </div>
 
+    <?php 
+    // Show success message for auto-verification
+    // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+    if (isset($_GET['auto_verified']) && $_GET['auto_verified'] === '1'): 
+    ?>
+    <div class="notice notice-success is-dismissible" style="margin: 15px 0; padding: 12px 15px;">
+        <p style="margin: 0; font-size: 14px;">
+            <strong>🎉 <?php esc_html_e('Connected automatically!', 'getautoseo-ai-content-publisher'); ?></strong>
+            <?php esc_html_e('Your WordPress site is now linked to AutoSEO. Articles will sync automatically.', 'getautoseo-ai-content-publisher'); ?>
+        </p>
+    </div>
+    <?php 
+    // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+    elseif (isset($_GET['setup']) && $_GET['setup'] === 'complete'): 
+    ?>
+    <div class="notice notice-success is-dismissible" style="margin: 15px 0; padding: 12px 15px;">
+        <p style="margin: 0; font-size: 14px;">
+            <strong>✅ <?php esc_html_e('Setup complete!', 'getautoseo-ai-content-publisher'); ?></strong>
+            <?php esc_html_e('Your AutoSEO plugin is ready. Articles will sync automatically.', 'getautoseo-ai-content-publisher'); ?>
+        </p>
+    </div>
+    <?php endif; ?>
 
     <!-- Stats Cards -->
     <div class="autoseo-stats-grid">

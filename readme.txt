@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.28
+Stable tag: 1.3.30
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -28,10 +28,11 @@ GetAutoSEO AI Tool is a comprehensive WordPress plugin that seamlessly integrate
 = How It Works =
 
 1. Install and activate the GetAutoSEO AI Tool plugin
-2. Enter your AutoSEO API key from your account
-3. Configure publishing settings (category, author, etc.)
-4. Sync articles from your AutoSEO account
-5. Articles are automatically published to your WordPress site
+2. Plugin automatically connects to your AutoSEO account (no API key needed!)
+3. Articles sync immediately and publish to your WordPress site
+4. Optionally configure publishing settings (category, author, etc.)
+
+Note: If automatic connection fails, you can still enter your API key manually from your AutoSEO dashboard.
 
 = Service Integration =
 
@@ -82,9 +83,9 @@ No user data or visitor information is tracked or transmitted without your expli
 
 Yes, you need an active AutoSEO account with an API key. Visit getautoseo.com to sign up.
 
-= How do I get my API key? =
+= Do I need to enter an API key? =
 
-Log in to your AutoSEO dashboard and navigate to Settings > API Keys to generate your key.
+Usually no! The plugin automatically connects to your AutoSEO account when activated. If automatic verification fails (e.g., for localhost development), you can enter your API key manually from your AutoSEO dashboard under Settings > API Keys.
 
 = Can I edit synced articles in WordPress? =
 
@@ -110,6 +111,21 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 4. Article Preview - Review content before publishing
 
 == Changelog ==
+
+= 1.3.30 =
+* NEW: Zero-click automatic setup - plugin now connects to AutoSEO immediately on activation
+* NEW: No API key entry required - plugin verifies automatically using secure handshake
+* NEW: Initial article sync runs automatically after successful verification
+* NEW: "Connected automatically!" success message on dashboard after auto-setup
+* IMPROVED: Seamless onboarding experience with no manual configuration needed
+* FALLBACK: Manual API key entry still available if auto-verification fails
+
+= 1.3.29 =
+* NEW: Automatic plugin verification via secure handshake protocol
+* NEW: Backend callback verification to prevent URL spoofing
+* NEW: Keyless authentication for verified WordPress installations
+* IMPROVED: Setup wizard with real-time verification progress
+* IMPROVED: Skip option for manual API key entry during setup
 
 = 1.3.27 =
 * FIXED: Publication date bug - WordPress posts now use the correct intended publication date from AutoSEO instead of the sync time
