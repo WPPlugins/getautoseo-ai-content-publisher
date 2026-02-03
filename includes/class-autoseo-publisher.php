@@ -122,8 +122,11 @@ class AutoSEO_Publisher {
         }
 
         // Prepare post data
+        // Explicitly set post_name (slug) to prevent WordPress from sometimes failing to auto-generate it
+        // This ensures proper SEO-friendly URLs instead of fallback ?p=ID format
         $post_data = array(
             'post_title' => $article->title,
+            'post_name' => sanitize_title($article->title),
             'post_content' => $article->content,
             'post_excerpt' => $article->excerpt,
             'post_status' => 'publish',
