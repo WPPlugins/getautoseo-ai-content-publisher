@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.31
+ * Version: 1.3.32
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.31');
+define('AUTOSEO_VERSION', '1.3.32');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -84,6 +84,7 @@ class AutoSEO_Plugin {
         add_filter('cron_schedules', array($this, 'add_custom_cron_schedules'));
         
         add_action('init', array($this, 'init'));
+        add_action('init', array($this, 'ensure_db_schema')); // Run migrations on init (needed for cron context)
         add_action('admin_init', array($this, 'admin_init'));
         add_action('admin_init', array($this, 'check_plugin_upgrade'));
         add_action('admin_init', array($this, 'maybe_auto_verify_on_activation'));
@@ -455,6 +456,31 @@ class AutoSEO_Plugin {
 
         // Flush rewrite rules
         flush_rewrite_rules();
+    }
+
+    /**
+     * Ensure database schema is up to date (runs on every init for cron compatibility)
+     * Uses transient to avoid running migrations on every request
+     */
+    public function ensure_db_schema() {
+        // Only run once per hour (transient-based throttling)
+        $transient_key = 'autoseo_schema_check_' . AUTOSEO_VERSION;
+        if (get_transient($transient_key)) {
+            return;
+        }
+        
+        // Run all idempotent migrations (they check if column exists first)
+        $this->add_featured_image_column();
+        $this->add_hero_image_column();
+        $this->add_infographic_column();
+        $this->add_infographic_image_column();
+        $this->add_meta_description_columns();
+        $this->add_wordpress_tags_column();
+        $this->add_content_markdown_column();
+        $this->add_intended_published_at_column();
+        
+        // Set transient to prevent running again for 1 hour
+        set_transient($transient_key, '1', HOUR_IN_SECONDS);
     }
 
     /**
