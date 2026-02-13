@@ -38,8 +38,9 @@ foreach ($autoseo_tables_to_drop as $autoseo_table) {
     $wpdb->query("DROP TABLE IF EXISTS " . esc_sql($autoseo_table));
 }
 
-// Clean up scheduled events
+// Clean up scheduled events (legacy and current hooks)
 wp_clear_scheduled_hook('autoseo_sync_articles');
+wp_clear_scheduled_hook('autoseo_auto_sync');
 wp_clear_scheduled_hook('autoseo_publish_scheduled_article');
 
 // Clean up any transients

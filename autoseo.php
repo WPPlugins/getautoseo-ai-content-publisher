@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.32
+ * Version: 1.3.33
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.32');
+define('AUTOSEO_VERSION', '1.3.33');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -953,8 +953,9 @@ class AutoSEO_Plugin {
      * Plugin deactivation
      */
     public function deactivate() {
-        // Clear any scheduled events
+        // Clear any scheduled events (both legacy and current hooks)
         wp_clear_scheduled_hook('autoseo_sync_articles');
+        wp_clear_scheduled_hook('autoseo_auto_sync');
 
         // Flush rewrite rules
         flush_rewrite_rules();

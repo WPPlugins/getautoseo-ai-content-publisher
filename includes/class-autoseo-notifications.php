@@ -45,8 +45,10 @@ class AutoSEO_Notifications {
         }
 
         // Convert last sync time to timestamp
+        // strtotime() on an ISO 8601 string (from current_time('c')) returns a UTC Unix timestamp,
+        // so we must compare against time() (also UTC), NOT current_time('timestamp') (local time).
         $last_sync_timestamp = strtotime($last_sync);
-        $current_timestamp = current_time('timestamp');
+        $current_timestamp = time();
         
         // Check if more than 24 hours have passed
         $time_difference = $current_timestamp - $last_sync_timestamp;
@@ -66,8 +68,9 @@ class AutoSEO_Notifications {
             return null;
         }
 
+        // strtotime() returns UTC Unix timestamp, so compare against time() (UTC)
         $last_sync_timestamp = strtotime($last_sync);
-        return human_time_diff($last_sync_timestamp, current_time('timestamp'));
+        return human_time_diff($last_sync_timestamp, time());
     }
 
     /**
@@ -76,30 +79,42 @@ class AutoSEO_Notifications {
      * @return bool
      */
     public function is_cron_working() {
-        // Check if DISABLE_WP_CRON is defined and true
-        if (defined('DISABLE_WP_CRON') && DISABLE_WP_CRON) {
+        // Note: We do NOT check DISABLE_WP_CRON here. Many hosting providers
+        // disable WordPress's built-in cron triggering and use a server-level
+        // cron job to hit wp-cron.php instead — this is actually the recommended
+        // setup for reliable cron. Cron events still execute normally in that
+        // configuration, so DISABLE_WP_CRON does not mean "cron is broken."
+
+        // Check if our scheduled event exists -- if not, try to reschedule it
+        // rather than blaming cron (the event may simply not have been registered yet)
+        if (!wp_next_scheduled('autoseo_auto_sync')) {
+            // Attempt to re-register the event before concluding cron is broken
+            wp_schedule_event(time(), 'hourly', 'autoseo_auto_sync');
+        }
+
+        // If scheduling still failed, something is genuinely wrong
+        if (!wp_next_scheduled('autoseo_auto_sync')) {
             return false;
         }
 
-        // Check if our scheduled event exists
-        $next_scheduled = wp_next_scheduled('autoseo_auto_sync');
-        
-        // If no scheduled event, cron might not be working
-        if (!$next_scheduled) {
-            return false;
-        }
-
-        // Check if there are any past-due scheduled events
-        // This would indicate cron isn't running properly
+        // Check if there are many past-due scheduled events
+        // This would indicate cron isn't actually executing
         $crons = _get_cron_array();
-        if (empty($crons)) {
+        if (!is_array($crons) || empty($crons)) {
             return true; // No crons = can't determine, assume it's okay
         }
 
-        $current_time = current_time('timestamp');
+        // IMPORTANT: Cron timestamps are stored in UTC, so we must use time()
+        // (UTC Unix timestamp), NOT current_time('timestamp') which returns
+        // local time and causes false positives in non-UTC timezones.
+        $current_time = time();
         $overdue_count = 0;
 
         foreach ($crons as $timestamp => $cron) {
+            // Skip any non-numeric keys (safety guard)
+            if (!is_numeric($timestamp)) {
+                continue;
+            }
             if ($timestamp < ($current_time - 600)) { // More than 10 minutes overdue
                 $overdue_count++;
             }
