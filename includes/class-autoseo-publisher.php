@@ -71,12 +71,12 @@ class AutoSEO_Publisher {
             }
         }
 
-        // DUPLICATE PREVENTION: Check if a post with this exact title already exists
-        // Using WP_Query instead of deprecated get_page_by_title()
+        // DUPLICATE PREVENTION: Check if a non-trashed post with this exact title already exists
+        // Excludes trashed posts so articles can be republished after user deletes old copies
         $title_query = new WP_Query(array(
             'post_type'              => 'post',
             'title'                  => $article->title,
-            'post_status'            => 'all',
+            'post_status'            => array('publish', 'draft', 'pending', 'private', 'future'),
             'posts_per_page'         => 1,
             'no_found_rows'          => true,
             'ignore_sticky_posts'    => true,
@@ -334,9 +334,10 @@ class AutoSEO_Publisher {
      * @param int $article_table_id ID from wp_autoseo_articles table
      * @param object $article Article data from sync table
      * @param WP_Post $existing_post Existing WordPress post
+     * @param bool $skip_webhook Skip sending the article_published webhook (used during bulk sync to avoid timeouts)
      * @return array|WP_Error
      */
-    public function update_existing_article($article_table_id, $article, $existing_post) {
+    public function update_existing_article($article_table_id, $article, $existing_post, $skip_webhook = false) {
         global $wpdb;
 
         $table_name = $wpdb->prefix . 'autoseo_articles';
@@ -557,19 +558,21 @@ class AutoSEO_Publisher {
 
         $published_url = get_permalink($existing_post->ID);
 
-        // Send webhook to AutoSEO API (also on updates!)
-        $api = new AutoSEO_API();
-        $api->send_webhook('article_published', array(
-            'article_id' => $article->autoseo_id,
-            'wordpress_post_id' => $existing_post->ID,
-            'published_url' => $published_url,
-        ));
+        if (!$skip_webhook) {
+            $api = new AutoSEO_API();
+            $api->send_webhook('article_published', array(
+                'article_id' => $article->autoseo_id,
+                'wordpress_post_id' => $existing_post->ID,
+                'published_url' => $published_url,
+            ));
+        }
 
         $this->log_debug(sprintf(
-            'Article "%s" updated successfully (Post ID: %d, URL: %s)',
+            'Article "%s" updated successfully (Post ID: %d, URL: %s, webhook: %s)',
             $article->title,
             $existing_post->ID,
-            $published_url
+            $published_url,
+            $skip_webhook ? 'skipped' : 'sent'
         ));
 
         return array(

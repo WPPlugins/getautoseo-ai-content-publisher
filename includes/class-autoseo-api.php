@@ -85,6 +85,11 @@ class AutoSEO_API {
         $synced_count = 0;
         $errors = array();
 
+        // Save sync time BEFORE processing to prevent timeout-induced loops.
+        // If the plugin times out mid-processing, the next sync will use 'since'
+        // and only fetch changed articles instead of re-fetching everything.
+        update_option('autoseo_last_sync_time', current_time('c'));
+
         // Check if this is the first sync (no articles in table yet)
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
         $is_first_sync = $wpdb->get_var("SELECT COUNT(*) FROM {$table_name}") == 0;
@@ -104,13 +109,13 @@ class AutoSEO_API {
                     $article['id']
                 ));
 
-                // DUPLICATE PREVENTION: On first sync, check if a WordPress post with this exact title already exists
+                // DUPLICATE PREVENTION: On first sync, check if a non-trashed WordPress post with this exact title already exists
+                // Excludes trashed posts so articles can be republished after user deletes old copies
                 if ($is_first_sync || !$existing) {
-                    // Using WP_Query instead of deprecated get_page_by_title()
                     $title_query = new WP_Query(array(
                         'post_type'              => 'post',
                         'title'                  => $article['title'],
-                        'post_status'            => 'all',
+                        'post_status'            => array('publish', 'draft', 'pending', 'private', 'future'),
                         'posts_per_page'         => 1,
                         'no_found_rows'          => true,
                         'ignore_sticky_posts'    => true,
@@ -214,9 +219,24 @@ class AutoSEO_API {
                         continue;
                     }
                     
-                    // If already published, directly update the WordPress post
-                    // This prevents duplicate creation when title changes
+                    // If already published, update the WordPress post only if content changed
                     if ($is_already_published) {
+                        // Skip update if the article hasn't changed since last sync.
+                        // API updated_at is UTC ISO 8601; synced_at is WordPress local time, so convert to UTC for comparison.
+                        $api_updated_at = !empty($article['updated_at']) ? strtotime($article['updated_at']) : 0;
+                        $synced_at_utc = !empty($existing->synced_at) ? strtotime(get_gmt_from_date($existing->synced_at)) : 0;
+
+                        if ($api_updated_at > 0 && $synced_at_utc > 0 && $api_updated_at <= $synced_at_utc) {
+                            $this->log_debug(sprintf(
+                                'Skipping unchanged article "%s" (API updated_at: %s, synced_at: %s UTC)',
+                                $article['title'],
+                                $article['updated_at'] ?? 'unknown',
+                                gmdate('Y-m-d H:i:s', $synced_at_utc)
+                            ));
+                            $synced_count++;
+                            continue;
+                        }
+
                         $wp_post = get_post($existing->post_id);
                         if ($wp_post && $wp_post->post_status !== 'trash') {
                             $publisher = new AutoSEO_Publisher();
@@ -226,7 +246,7 @@ class AutoSEO_API {
                                 "SELECT * FROM {$table_name} WHERE id = %d",
                                 $existing->id
                             ));
-                            $update_result = $publisher->update_existing_article($existing->id, $refreshed_article, $wp_post);
+                            $update_result = $publisher->update_existing_article($existing->id, $refreshed_article, $wp_post, true);
                             if (!is_wp_error($update_result)) {
                                 $synced_count++;
                                 $this->log_debug(sprintf(
@@ -304,9 +324,6 @@ class AutoSEO_API {
                 );
             }
         }
-
-        // Update last sync time
-        update_option('autoseo_last_sync_time', current_time('c'));
 
         return array(
             'success' => true,
