@@ -353,14 +353,6 @@ class AutoSEO_Publisher {
             return new WP_Error('empty_content', __('Article content is empty', 'getautoseo-ai-content-publisher'));
         }
         
-        // Get default settings
-        $default_category = get_option('autoseo_post_category', 1);
-        
-        // Validate category exists, fall back to default category (usually 'Uncategorized' = 1)
-        if (!term_exists((int) $default_category, 'category')) {
-            $default_category = 1;
-        }
-        
         // Get the author - keep existing author, with fallback to first admin
         $post_author = $existing_post->post_author;
         if (empty($post_author) || $post_author == 0) {
@@ -374,14 +366,13 @@ class AutoSEO_Publisher {
             ));
         }
 
-        // Update the post content
+        // Don't set post_category on update - preserve whatever category the user has chosen
         $post_data = array(
             'ID' => $existing_post->ID,
             'post_title' => !empty($article->title) ? $article->title : $existing_post->post_title,
             'post_content' => $article->content,
             'post_excerpt' => isset($article->excerpt) ? $article->excerpt : '',
             'post_author' => $post_author,
-            'post_category' => array($default_category),
             'meta_input' => array(
                 '_autoseo_article_id' => $article->autoseo_id,
                 '_autoseo_managed' => '1',

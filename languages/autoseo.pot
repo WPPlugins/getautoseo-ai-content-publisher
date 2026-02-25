@@ -181,7 +181,7 @@ msgstr ""
 msgid "Word Count"
 msgstr ""
 
-msgid "Keywords"
+msgid "Search Terms"
 msgstr ""
 
 msgid "Synced"
@@ -434,8 +434,8 @@ msgid_plural "articles"
 msgstr[0] ""
 msgstr[1] ""
 
-msgid "keyword"
-msgid_plural "keywords"
+msgid "search term"
+msgid_plural "search terms"
 msgstr[0] ""
 msgstr[1] ""
 

@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.34
+Stable tag: 1.3.35
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -18,7 +18,7 @@ GetAutoSEO AI Tool is a comprehensive WordPress plugin that seamlessly integrate
 
 * **AI-Powered Content Generation** - Generate SEO-optimized articles using advanced AI technology
 * **Automatic Publishing** - Set up automatic publishing or manual review workflows
-* **Keyword Optimization** - Include target keywords and optimize for search engines
+* **Search Term Optimization** - Include target search terms and optimize for search engines
 * **Content Scheduling** - Schedule articles for future publication
 * **Bulk Operations** - Manage multiple articles with bulk actions
 * **Real-time Sync** - Sync articles from AutoSEO platform instantly
@@ -38,7 +38,7 @@ Note: If automatic connection fails, you can still enter your API key manually f
 
 This plugin connects to the AutoSEO service (a third-party SaaS platform) to:
 * Sync AI-generated articles to your WordPress site
-* Retrieve article content, keywords, and metadata
+* Retrieve article content, search terms, and metadata
 * Manage your content publishing workflow
 
 An AutoSEO account and active subscription are required to use this plugin. By using this plugin, you agree to the AutoSEO Terms of Service and Privacy Policy available at getautoseo.com.
@@ -146,7 +146,7 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 = 1.3.24 =
 * NEW: LLM-friendly markdown URLs - Access any AutoSEO article in markdown format by appending .md to the URL
 * NEW: Follows llms.txt specification for AI/LLM content discovery
-* NEW: Markdown output includes title, meta description, keywords, and original markdown content
+* NEW: Markdown output includes title, meta description, search terms, and original markdown content
 * IMPROVED: Articles now sync with original markdown content alongside HTML
 
 = 1.3.23 =
