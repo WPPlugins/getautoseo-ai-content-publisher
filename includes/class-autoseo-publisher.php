@@ -690,6 +690,11 @@ class AutoSEO_Publisher {
             update_post_meta($post_id, '_autoseo_meta_keywords', $article->meta_keywords);
         }
 
+        // Store FAQ schema for FAQPage JSON-LD output
+        if (!empty($article->faq_schema)) {
+            update_post_meta($post_id, '_autoseo_faq_schema', $article->faq_schema);
+        }
+
         // Check if Yoast SEO is active
         // Always call set_yoast_meta because it can set focus keyphrase from article keywords
         // even if meta_description/meta_keywords are empty
@@ -780,6 +785,9 @@ class AutoSEO_Meta_Output {
         if (!self::is_yoast_active()) {
             add_action('wp_head', array(__CLASS__, 'output_meta_tags'), 1);
         }
+
+        // FAQ schema runs regardless of Yoast (Yoast does not auto-generate FAQPage schema)
+        add_action('wp_head', array(__CLASS__, 'output_faq_schema'), 2);
     }
 
     /**
@@ -826,6 +834,64 @@ class AutoSEO_Meta_Output {
         if (!empty($meta_keywords)) {
             echo '<meta name="keywords" content="' . esc_attr($meta_keywords) . '" />' . "\n";
         }
+    }
+
+    /**
+     * Output FAQPage JSON-LD structured data in wp_head for AutoSEO articles.
+     * Runs regardless of Yoast since Yoast does not auto-generate FAQPage schema.
+     */
+    public static function output_faq_schema() {
+        if (!is_singular()) {
+            return;
+        }
+
+        global $post;
+        if (!$post) {
+            return;
+        }
+
+        $is_autoseo_managed = get_post_meta($post->ID, '_autoseo_managed', true);
+        if (!$is_autoseo_managed) {
+            return;
+        }
+
+        $faq_schema_raw = get_post_meta($post->ID, '_autoseo_faq_schema', true);
+        if (empty($faq_schema_raw)) {
+            return;
+        }
+
+        $faqs = is_string($faq_schema_raw) ? json_decode($faq_schema_raw, true) : $faq_schema_raw;
+        if (empty($faqs) || !is_array($faqs)) {
+            return;
+        }
+
+        $main_entity = array();
+        foreach ($faqs as $faq) {
+            if (empty($faq['question']) || empty($faq['answer'])) {
+                continue;
+            }
+            $main_entity[] = array(
+                '@type' => 'Question',
+                'name' => $faq['question'],
+                'acceptedAnswer' => array(
+                    '@type' => 'Answer',
+                    'text' => $faq['answer'],
+                ),
+            );
+        }
+
+        if (empty($main_entity)) {
+            return;
+        }
+
+        $schema = array(
+            '@context' => 'https://schema.org',
+            '@type' => 'FAQPage',
+            'mainEntity' => $main_entity,
+        );
+
+        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON-LD must be output as-is
+        echo '<script type="application/ld+json">' . wp_json_encode($schema, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . '</script>' . "\n";
     }
 }
 

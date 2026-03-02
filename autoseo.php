@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.35
+ * Version: 1.3.37
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.35');
+define('AUTOSEO_VERSION', '1.3.37');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -499,6 +499,8 @@ class AutoSEO_Plugin {
         $this->add_wordpress_tags_column();
         $this->add_content_markdown_column();
         $this->add_intended_published_at_column();
+        $this->add_faq_schema_column();
+        $this->maybe_convert_tables_to_utf8mb4();
         
         // If installed version is less than current, log the upgrade
         if (version_compare($installed_version, AUTOSEO_VERSION, '<')) {
@@ -1268,8 +1270,76 @@ class AutoSEO_Plugin {
         }
     }
 
-    // Admin page callbacks and other methods will be implemented in separate files
-    // For brevity, I'm including the main structure here
+    /**
+     * Add faq_schema column to existing installations.
+     * Stores FAQPage structured data (JSON) for JSON-LD output.
+     */
+    private function add_faq_schema_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'faq_schema'
+        ));
+
+        if (empty($column_exists)) {
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $result = $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN faq_schema LONGTEXT DEFAULT NULL"
+            );
+            if ($result === false) {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Failed to add faq_schema column: ' . $wpdb->last_error);
+            } else {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Added faq_schema column for FAQ structured data');
+            }
+        }
+    }
+
+    /**
+     * Convert autoseo_articles table to utf8mb4 if the database supports it.
+     * utf8mb4 allows 4-byte characters (emoji, some CJK, etc.) that utf8 rejects.
+     */
+    private function maybe_convert_tables_to_utf8mb4() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // Only attempt if WordPress itself uses utf8mb4
+        $wp_charset = $wpdb->charset;
+        if (empty($wp_charset) || strpos($wp_charset, 'utf8mb4') === false) {
+            return;
+        }
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $row = $wpdb->get_row("SHOW TABLE STATUS LIKE '{$table_name}'");
+        if (!$row || !isset($row->Collation)) {
+            return;
+        }
+
+        if (strpos($row->Collation, 'utf8mb4') !== false) {
+            return;
+        }
+
+        $collate = $wpdb->collate;
+        if (empty($collate)) {
+            $collate = 'utf8mb4_unicode_ci';
+        }
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $result = $wpdb->query(
+            "ALTER TABLE " . esc_sql($table_name) . " CONVERT TO CHARACTER SET utf8mb4 COLLATE " . esc_sql($collate)
+        );
+
+        if ($result !== false) {
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+            error_log('[AutoSEO] Converted ' . $table_name . ' to utf8mb4 for full Unicode support');
+        }
+    }
 
     /**
      * Main admin page

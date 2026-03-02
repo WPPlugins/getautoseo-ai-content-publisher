@@ -23,11 +23,55 @@ class AutoSEO_API {
     private $api_key;
 
     /**
+     * Whether the sync table supports 4-byte UTF-8 (utf8mb4)
+     */
+    private $db_supports_utf8mb4 = null;
+
+    /**
      * Constructor
      */
     public function __construct() {
         $this->api_base_url = AUTOSEO_API_BASE_URL;
         $this->api_key = get_option('autoseo_api_key', '');
+    }
+
+    /**
+     * Check if the autoseo_articles table supports utf8mb4 (4-byte Unicode like emoji).
+     * Caches the result per request.
+     */
+    private function check_utf8mb4_support() {
+        if ($this->db_supports_utf8mb4 !== null) {
+            return $this->db_supports_utf8mb4;
+        }
+
+        global $wpdb;
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $row = $wpdb->get_row("SHOW TABLE STATUS LIKE '{$table_name}'");
+        if ($row && isset($row->Collation)) {
+            $this->db_supports_utf8mb4 = (strpos($row->Collation, 'utf8mb4') !== false);
+        } else {
+            $this->db_supports_utf8mb4 = false;
+        }
+
+        return $this->db_supports_utf8mb4;
+    }
+
+    /**
+     * Strip 4-byte Unicode characters (emoji etc.) from text when the database
+     * uses utf8 instead of utf8mb4. MySQL utf8 only supports up to 3-byte chars.
+     */
+    private function sanitize_for_db($text) {
+        if (!is_string($text) || $text === '') {
+            return $text;
+        }
+
+        if ($this->check_utf8mb4_support()) {
+            return $text;
+        }
+
+        return preg_replace('/[\x{10000}-\x{10FFFF}]/u', '', $text);
     }
 
     /**
@@ -143,19 +187,19 @@ class AutoSEO_API {
                                 array(
                                     'autoseo_id' => $article['id'],
                                     'post_id' => $existing_post->ID,
-                                    'title' => $article['title'],
-                                    'content' => $article['content'],
-                                    'content_markdown' => $article['content_markdown'] ?? null, // Original markdown for LLM-friendly .md URLs
-                                    'excerpt' => $article['excerpt'] ?? '',
+                                    'title' => $this->sanitize_for_db($article['title']),
+                                    'content' => $this->sanitize_for_db($article['content']),
+                                    'content_markdown' => $this->sanitize_for_db($article['content_markdown'] ?? null),
+                                    'excerpt' => $this->sanitize_for_db($article['excerpt'] ?? ''),
                                     'keywords' => is_array($article['keywords']) ? implode(',', $article['keywords']) : '',
-                                    'meta_description' => $article['meta_description'] ?? null,
+                                    'meta_description' => $this->sanitize_for_db($article['meta_description'] ?? null),
                                     'meta_keywords' => $article['meta_keywords'] ?? null,
                                     'wordpress_tags' => $article['wordpress_tags'] ?? null,
                                     'featured_image_url' => $article['featured_image_url'] ?? null,
                                     'hero_image_url' => $article['hero_image_url'] ?? null,
-                                    'infographic_html' => $article['infographic_html'] ?? null,
+                                    'infographic_html' => $this->sanitize_for_db($article['infographic_html'] ?? null),
                                     'infographic_image_url' => $article['infographic_image_url'] ?? null,
-                                    'status' => 'linked', // Special status to indicate it's linked to existing post
+                                    'status' => 'linked',
                                     'synced_at' => current_time('mysql'),
                                 ),
                                 array('%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
@@ -186,21 +230,22 @@ class AutoSEO_API {
                 
                 $article_data = array(
                     'autoseo_id' => $article['id'],
-                    'title' => $article['title'],
-                    'content' => $article['content'],
-                    'content_markdown' => $article['content_markdown'] ?? null, // Original markdown for LLM-friendly .md URLs
-                    'excerpt' => $article['excerpt'] ?? '',
+                    'title' => $this->sanitize_for_db($article['title']),
+                    'content' => $this->sanitize_for_db($article['content']),
+                    'content_markdown' => $this->sanitize_for_db($article['content_markdown'] ?? null),
+                    'excerpt' => $this->sanitize_for_db($article['excerpt'] ?? ''),
                     'keywords' => is_array($article['keywords']) ? implode(',', $article['keywords']) : '',
-                    'meta_description' => $article['meta_description'] ?? null,
+                    'meta_description' => $this->sanitize_for_db($article['meta_description'] ?? null),
                     'meta_keywords' => $article['meta_keywords'] ?? null,
                     'wordpress_tags' => $article['wordpress_tags'] ?? null,
                     'featured_image_url' => $article['featured_image_url'] ?? null,
                     'hero_image_url' => $article['hero_image_url'] ?? null,
-                    'infographic_html' => $article['infographic_html'] ?? null,
+                    'infographic_html' => $this->sanitize_for_db($article['infographic_html'] ?? null),
                     'infographic_image_url' => $article['infographic_image_url'] ?? null,
                     'status' => $is_already_published ? 'published' : 'pending',
                     'synced_at' => current_time('mysql'),
-                    'intended_published_at' => $intended_published_at, // Store the intended publication date from AutoSEO
+                    'intended_published_at' => $intended_published_at,
+                    'faq_schema' => isset($article['faq_schema']) ? wp_json_encode($article['faq_schema']) : null,
                 );
 
                 if ($existing) {
@@ -209,7 +254,7 @@ class AutoSEO_API {
                         $table_name,
                         $article_data,
                         array('autoseo_id' => $article['id']),
-                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
                         array('%s')
                     );
                     
@@ -286,7 +331,7 @@ class AutoSEO_API {
                     $insert_result = $wpdb->insert(
                         $table_name,
                         $article_data,
-                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
                     );
                     
                     if ($insert_result === false) {
