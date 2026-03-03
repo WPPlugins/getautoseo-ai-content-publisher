@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.37
+ * Version: 1.3.38
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.37');
+define('AUTOSEO_VERSION', '1.3.38');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -120,6 +120,9 @@ class AutoSEO_Plugin {
 
         // Inject infographic image into post content
         add_filter('the_content', array($this, 'inject_infographic_image_into_content'), 10);
+
+        // Add anchor IDs to headings for TOC linking (runs early to ensure IDs exist)
+        add_filter('the_content', array($this, 'add_heading_anchor_ids'), 5);
 
         // Allow YouTube iframes in post content (WordPress strips iframes by default for security)
         add_filter('wp_kses_allowed_html', array($this, 'allow_youtube_iframes'), 10, 2);
@@ -478,6 +481,7 @@ class AutoSEO_Plugin {
         $this->add_wordpress_tags_column();
         $this->add_content_markdown_column();
         $this->add_intended_published_at_column();
+        $this->add_faq_schema_column();
         
         // Set transient to prevent running again for 1 hour
         set_transient($transient_key, '1', HOUR_IN_SECONDS);
@@ -1017,6 +1021,9 @@ class AutoSEO_Plugin {
         
         // Add intended_published_at column for correct publication dates
         $this->add_intended_published_at_column();
+        
+        // Add faq_schema column for FAQ structured data
+        $this->add_faq_schema_column();
 
         // Settings table for plugin-specific settings
         $settings_table = $wpdb->prefix . 'autoseo_settings';
@@ -2187,7 +2194,68 @@ class AutoSEO_Plugin {
             'loading'         => true,
         );
 
+        // Ensure `id` is allowed on heading tags so TOC anchor IDs survive wp_kses filtering
+        // WordPress may strip `id` during cron-based wp_insert_post (no authenticated user)
+        $heading_tags = array('h1', 'h2', 'h3', 'h4', 'h5', 'h6');
+        foreach ($heading_tags as $tag) {
+            if (!isset($allowed_tags[$tag])) {
+                $allowed_tags[$tag] = array();
+            }
+            $allowed_tags[$tag]['id'] = true;
+            $allowed_tags[$tag]['class'] = true;
+        }
+
         return $allowed_tags;
+    }
+
+    /**
+     * Add anchor IDs to H2 headings that don't have them.
+     * WordPress wp_kses can strip `id` attributes during cron-based wp_insert_post.
+     * This filter re-adds them at render time so TOC anchor links work.
+     */
+    public function add_heading_anchor_ids($content) {
+        if (!is_singular('post')) {
+            return $content;
+        }
+
+        $post = get_post();
+        if (!$post || !get_post_meta($post->ID, '_autoseo_article_id', true)) {
+            return $content;
+        }
+
+        return preg_replace_callback(
+            '/<h2(?![^>]*\bid=)([^>]*)>(.*?)<\/h2>/is',
+            function ($matches) {
+                $attributes = $matches[1];
+                $headingHtml = $matches[2];
+                $headingText = html_entity_decode(strip_tags($headingHtml), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                $slug = $this->generate_heading_slug($headingText);
+
+                if (trim($attributes) === '') {
+                    return '<h2 id="' . esc_attr($slug) . '">' . $headingHtml . '</h2>';
+                }
+                return '<h2 id="' . esc_attr($slug) . '"' . $attributes . '>' . $headingHtml . '</h2>';
+            },
+            $content
+        );
+    }
+
+    /**
+     * Generate a URL-friendly slug from heading text.
+     * Must match the logic in Laravel's ArticleWritingService::generateHeadingSlug()
+     */
+    private function generate_heading_slug($heading) {
+        $slug = mb_strtolower($heading, 'UTF-8');
+        $slug = preg_replace('/[\s_]+/', '-', $slug);
+        $slug = preg_replace('/[^\p{L}\p{N}\-]/u', '', $slug);
+        $slug = preg_replace('/-+/', '-', $slug);
+        $slug = trim($slug, '-');
+
+        if (empty($slug)) {
+            $slug = 'section';
+        }
+
+        return $slug;
     }
 
     /**
