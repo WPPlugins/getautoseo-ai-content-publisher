@@ -138,6 +138,10 @@ class AutoSEO_API {
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
         $is_first_sync = $wpdb->get_var("SELECT COUNT(*) FROM {$table_name}") == 0;
 
+        AutoSEO_Publisher::start_batch();
+
+        try {
+
         foreach ($articles as $article) {
             try {
                 // Validate required fields
@@ -370,6 +374,17 @@ class AutoSEO_API {
             }
         }
 
+        } finally {
+            $batched_webhooks = AutoSEO_Publisher::end_batch();
+        }
+
+        if (!empty($batched_webhooks)) {
+            $this->send_webhook('articles_batch_published', array(
+                'articles' => $batched_webhooks,
+            ));
+            $this->log_debug(sprintf('Sent batched webhook for %d articles', count($batched_webhooks)));
+        }
+
         return array(
             'success' => true,
             'message' => sprintf(
@@ -435,13 +450,28 @@ class AutoSEO_API {
             return new WP_Error('no_api_key', __('API key is not configured', 'getautoseo-ai-content-publisher'));
         }
 
+        // Per-article deduplication: skip if we sent the same event for this
+        // article_id within the last 15 minutes
+        $dedup_key = null;
+        if ($event === 'article_published' && !empty($data['article_id'])) {
+            $dedup_key = 'autoseo_wh_' . md5($event . '_' . $data['article_id']);
+            if (get_transient($dedup_key)) {
+                $this->log_debug(sprintf(
+                    'Webhook deduplicated: %s for article %s (sent recently)',
+                    $event,
+                    $data['article_id']
+                ));
+                return true;
+            }
+        }
+
         $url = $this->api_base_url . '/webhooks/wordpress';
 
         $payload = array(
             'event' => $event,
             'data' => $data,
             'timestamp' => current_time('c'),
-            'wordpress_site_url' => site_url(), // The actual WordPress installation URL
+            'wordpress_site_url' => site_url(),
         );
 
         $response = wp_remote_post($url, array(
@@ -462,6 +492,9 @@ class AutoSEO_API {
         $status_code = wp_remote_retrieve_response_code($response);
 
         if ($status_code >= 200 && $status_code < 300) {
+            if ($dedup_key) {
+                set_transient($dedup_key, time(), 900);
+            }
             $this->log_debug('Webhook sent successfully: ' . $event);
             return true;
         }

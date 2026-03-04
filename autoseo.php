@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.38
+ * Version: 1.3.39
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.38');
+define('AUTOSEO_VERSION', '1.3.39');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -1933,22 +1933,35 @@ class AutoSEO_Plugin {
                 if (!empty($pending_articles)) {
                     $publisher = new AutoSEO_Publisher();
                     
-                    foreach ($pending_articles as $article) {
-                        $this->log_debug("Auto-publishing article: {$article->title} (ID: {$article->autoseo_id})");
-                        
-                        $publish_result = $publisher->publish_article($article->id);
-                        
-                        if (is_wp_error($publish_result)) {
-                            $publish_errors[] = array(
-                                'article_id' => $article->autoseo_id,
-                                'title' => $article->title,
-                                'error' => $publish_result->get_error_message(),
-                            );
-                            $this->log_debug("Failed to publish article {$article->autoseo_id}: " . $publish_result->get_error_message());
-                        } else {
-                            $published_count++;
-                            $this->log_debug("Successfully published article {$article->autoseo_id}");
+                    AutoSEO_Publisher::start_batch();
+
+                    try {
+                        foreach ($pending_articles as $article) {
+                            $this->log_debug("Auto-publishing article: {$article->title} (ID: {$article->autoseo_id})");
+                            
+                            $publish_result = $publisher->publish_article($article->id);
+                            
+                            if (is_wp_error($publish_result)) {
+                                $publish_errors[] = array(
+                                    'article_id' => $article->autoseo_id,
+                                    'title' => $article->title,
+                                    'error' => $publish_result->get_error_message(),
+                                );
+                                $this->log_debug("Failed to publish article {$article->autoseo_id}: " . $publish_result->get_error_message());
+                            } else {
+                                $published_count++;
+                                $this->log_debug("Successfully published article {$article->autoseo_id}");
+                            }
                         }
+                    } finally {
+                        $batched_webhooks = AutoSEO_Publisher::end_batch();
+                    }
+
+                    if (!empty($batched_webhooks)) {
+                        $api = new AutoSEO_API();
+                        $api->send_webhook('articles_batch_published', array(
+                            'articles' => $batched_webhooks,
+                        ));
                     }
                 }
             }
@@ -2021,8 +2034,37 @@ class AutoSEO_Plugin {
             return; // Not an AutoSEO article
         }
 
+        // Skip if a sync is in progress — the batch will handle all webhooks
+        if (class_exists('AutoSEO_Publisher') && AutoSEO_Publisher::is_batching()) {
+            if (get_option('autoseo_debug_mode', '0') === '1') {
+                error_log(sprintf(
+                    'AutoSEO: Skipping article_published webhook for post %d (batch mode active)',
+                    $post->ID
+                ));
+            }
+            return;
+        }
+
+        // Skip if the plugin already sent a webhook for this article recently
+        // (e.g. create_new_post already sent one, and this is WordPress firing
+        // transition_post_status when a scheduled/future post goes live)
+        $webhook_sent = get_post_meta($post->ID, '_autoseo_webhook_sent', true);
+        if (!empty($webhook_sent) && (time() - (int) $webhook_sent) < 900) {
+            if (get_option('autoseo_debug_mode', '0') === '1') {
+                error_log(sprintf(
+                    'AutoSEO: Skipping duplicate article_published webhook for post %d (already sent %ds ago)',
+                    $post->ID,
+                    time() - (int) $webhook_sent
+                ));
+            }
+            return;
+        }
+
         // Get the published URL
         $published_url = get_permalink($post->ID);
+
+        // Mark webhook as sent to prevent future duplicates
+        update_post_meta($post->ID, '_autoseo_webhook_sent', (string) time());
 
         // Send webhook to AutoSEO API
         $api = new AutoSEO_API();

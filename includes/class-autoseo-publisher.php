@@ -12,6 +12,32 @@ if (!defined('ABSPATH')) {
 
 class AutoSEO_Publisher {
 
+    private static $batch_mode = false;
+    private static $batched_webhooks = array();
+
+    public static function start_batch() {
+        if (self::$batch_mode) {
+            return; // Already batching — don't reset collected webhooks
+        }
+        self::$batch_mode = true;
+        self::$batched_webhooks = array();
+    }
+
+    public static function is_batching() {
+        return self::$batch_mode;
+    }
+
+    public static function get_batched_webhooks() {
+        return self::$batched_webhooks;
+    }
+
+    public static function end_batch() {
+        $webhooks = self::$batched_webhooks;
+        self::$batch_mode = false;
+        self::$batched_webhooks = array();
+        return $webhooks;
+    }
+
     /**
      * Publish an article from the sync table to WordPress
      * 
@@ -136,6 +162,7 @@ class AutoSEO_Publisher {
             'meta_input' => array(
                 '_autoseo_article_id' => $article->autoseo_id,
                 '_autoseo_managed' => '1',
+                '_autoseo_webhook_sent' => (string) time(),
             ),
         );
         
@@ -245,22 +272,32 @@ class AutoSEO_Publisher {
             array('%d')
         );
 
-        // Get the published URL
-        $published_url = get_permalink($post_id);
+        // Get the published URL (handles future/scheduled posts correctly)
+        $published_url = $this->get_published_url($post_id);
 
-        // Send webhook to AutoSEO API
-        $api = new AutoSEO_API();
-        $api->send_webhook('article_published', array(
+        // Refresh the webhook_sent timestamp (was initially set via meta_input before
+        // wp_insert_post hooks fired, to prevent transition_post_status duplicates)
+        update_post_meta($post_id, '_autoseo_webhook_sent', (string) time());
+
+        $webhook_data = array(
             'article_id' => $article->autoseo_id,
             'wordpress_post_id' => $post_id,
             'published_url' => $published_url,
-        ));
+        );
+
+        if (self::$batch_mode) {
+            self::$batched_webhooks[] = $webhook_data;
+        } else {
+            $api = new AutoSEO_API();
+            $api->send_webhook('article_published', $webhook_data);
+        }
 
         $this->log_debug(sprintf(
-            'Article "%s" published successfully (Post ID: %d, URL: %s)',
+            'Article "%s" published successfully (Post ID: %d, URL: %s, webhook: %s)',
             $article->title,
             $post_id,
-            $published_url
+            $published_url,
+            self::$batch_mode ? 'batched' : 'sent'
         ));
 
         return array(
@@ -547,15 +584,21 @@ class AutoSEO_Publisher {
             array('%d')
         );
 
-        $published_url = get_permalink($existing_post->ID);
+        $published_url = $this->get_published_url($existing_post->ID);
 
         if (!$skip_webhook) {
-            $api = new AutoSEO_API();
-            $api->send_webhook('article_published', array(
+            $webhook_data = array(
                 'article_id' => $article->autoseo_id,
                 'wordpress_post_id' => $existing_post->ID,
                 'published_url' => $published_url,
-            ));
+            );
+
+            if (self::$batch_mode) {
+                self::$batched_webhooks[] = $webhook_data;
+            } else {
+                $api = new AutoSEO_API();
+                $api->send_webhook('article_published', $webhook_data);
+            }
         }
 
         $this->log_debug(sprintf(
@@ -563,7 +606,7 @@ class AutoSEO_Publisher {
             $article->title,
             $existing_post->ID,
             $published_url,
-            $skip_webhook ? 'skipped' : 'sent'
+            $skip_webhook ? 'skipped' : (self::$batch_mode ? 'batched' : 'sent')
         ));
 
         return array(
@@ -597,19 +640,32 @@ class AutoSEO_Publisher {
         $published_count = 0;
         $errors = array();
 
-        foreach ($pending_articles as $article) {
-            $result = $this->publish_article($article->id);
-            
-            if (!is_wp_error($result)) {
-                $published_count++;
-            } else {
-                $errors[] = sprintf(
-                    /* translators: 1: article title, 2: error message */
-                    __('Failed to publish "%1$s": %2$s', 'getautoseo-ai-content-publisher'),
-                    $article->title,
-                    $result->get_error_message()
-                );
+        self::start_batch();
+
+        try {
+            foreach ($pending_articles as $article) {
+                $result = $this->publish_article($article->id);
+                
+                if (!is_wp_error($result)) {
+                    $published_count++;
+                } else {
+                    $errors[] = sprintf(
+                        /* translators: 1: article title, 2: error message */
+                        __('Failed to publish "%1$s": %2$s', 'getautoseo-ai-content-publisher'),
+                        $article->title,
+                        $result->get_error_message()
+                    );
+                }
             }
+        } finally {
+            $batched_webhooks = self::end_batch();
+        }
+
+        if (!empty($batched_webhooks)) {
+            $api = new AutoSEO_API();
+            $api->send_webhook('articles_batch_published', array(
+                'articles' => $batched_webhooks,
+            ));
         }
 
         return array(
@@ -617,6 +673,40 @@ class AutoSEO_Publisher {
             'published_count' => $published_count,
             'errors' => $errors,
         );
+    }
+
+    /**
+     * Get the published URL for a post, ensuring pretty permalink even for scheduled/future posts.
+     * WordPress's get_permalink() returns ?p=ID format for posts with 'future' status,
+     * which happens when a post is created with post_status='publish' but a future post_date.
+     *
+     * @param int $post_id
+     * @return string
+     */
+    private function get_published_url($post_id) {
+        $published_url = get_permalink($post_id);
+
+        if (strpos($published_url, '?p=') !== false || strpos($published_url, '?page_id=') !== false) {
+            if (get_option('permalink_structure')) {
+                $post_obj = get_post($post_id);
+                if ($post_obj && !empty($post_obj->post_name)) {
+                    $original_status = $post_obj->post_status;
+                    $post_obj->post_status = 'publish';
+                    $pretty_url = get_permalink($post_obj);
+                    $post_obj->post_status = $original_status;
+
+                    if (strpos($pretty_url, '?p=') === false && strpos($pretty_url, '?page_id=') === false) {
+                        $this->log_debug(sprintf(
+                            'Resolved pretty permalink for post %d (status: %s): %s -> %s',
+                            $post_id, $original_status, $published_url, $pretty_url
+                        ));
+                        $published_url = $pretty_url;
+                    }
+                }
+            }
+        }
+
+        return $published_url;
     }
 
     /**
