@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.39
+Stable tag: 1.3.40
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -111,6 +111,12 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 4. Article Preview - Review content before publishing
 
 == Changelog ==
+
+= 1.3.40 =
+* FIXED: Race condition that caused duplicate WordPress posts when concurrent sync operations ran simultaneously
+* Added sync lock to prevent overlapping sync operations (cron + REST API trigger)
+* Added atomic publish claim to prevent two processes from creating the same post
+* Removed redundant second publish pass from trigger-sync endpoint
 
 = 1.3.31 =
 * FIXED: Explicitly set post_name (URL slug) when creating posts to prevent WordPress from sometimes failing to auto-generate SEO-friendly permalinks

@@ -87,6 +87,55 @@ class AutoSEO_API {
             return new WP_Error('no_api_key', __('API key is not configured', 'getautoseo-ai-content-publisher'));
         }
 
+        // Prevent concurrent sync operations (race condition → duplicate posts).
+        // Uses a DB row lock: INSERT succeeds only for the first caller; others bail out.
+        $lock_table = $wpdb->prefix . 'autoseo_settings';
+        $lock_key   = 'sync_lock';
+        $lock_value = wp_generate_uuid4();
+
+        // Try to acquire lock (auto-expires after 120 seconds to prevent deadlocks)
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$lock_table} WHERE setting_key = %s AND created_at < %s",
+            $lock_key,
+            gmdate('Y-m-d H:i:s', time() - 120)
+        ));
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $lock_acquired = $wpdb->query($wpdb->prepare(
+            "INSERT IGNORE INTO {$lock_table} (setting_key, setting_value) VALUES (%s, %s)",
+            $lock_key,
+            $lock_value
+        ));
+
+        if (!$lock_acquired) {
+            $this->log_debug('Sync skipped: another sync operation is already in progress');
+            return array(
+                'success' => true,
+                'message' => __('Sync skipped: already in progress', 'getautoseo-ai-content-publisher'),
+                'synced_count' => 0,
+                'errors' => array(),
+            );
+        }
+
+        try {
+            return $this->do_sync_articles($force_resync);
+        } finally {
+            // Release lock
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            $wpdb->delete($lock_table, array('setting_key' => $lock_key, 'setting_value' => $lock_value), array('%s', '%s'));
+        }
+    }
+
+    /**
+     * Internal sync implementation (called after lock is acquired)
+     *
+     * @param bool $force_resync Force resync all articles
+     * @return array|WP_Error
+     */
+    private function do_sync_articles($force_resync = false) {
+        global $wpdb;
+
         // Get last sync time (unless forcing resync)
         $last_sync = $force_resync ? null : get_option('autoseo_last_sync_time');
         
@@ -133,6 +182,14 @@ class AutoSEO_API {
         // If the plugin times out mid-processing, the next sync will use 'since'
         // and only fetch changed articles instead of re-fetching everything.
         update_option('autoseo_last_sync_time', current_time('c'));
+
+        // Recover articles stuck in 'publishing' status (process crashed mid-publish).
+        // Reset to 'pending' if they've been in 'publishing' for over 60 seconds.
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $wpdb->query($wpdb->prepare(
+            "UPDATE {$table_name} SET status = 'pending' WHERE status = 'publishing' AND synced_at < %s",
+            gmdate('Y-m-d H:i:s', time() - 60)
+        ));
 
         // Check if this is the first sync (no articles in table yet)
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
@@ -215,7 +272,8 @@ class AutoSEO_API {
                 }
 
                 // Check if article already published to WordPress (has a post_id)
-                $is_already_published = $existing && !empty($existing->post_id);
+                // Also treat 'publishing' status as already-in-progress to avoid race conditions
+                $is_already_published = $existing && (!empty($existing->post_id) || $existing->status === 'publishing');
                 
                 // Prepare article data
                 // If already published, keep 'published' status to avoid re-triggering publish_article()

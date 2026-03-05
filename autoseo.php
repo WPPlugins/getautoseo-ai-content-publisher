@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.39
+ * Version: 1.3.40
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.39');
+define('AUTOSEO_VERSION', '1.3.40');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -1916,70 +1916,25 @@ class AutoSEO_Plugin {
             }
 
             $synced_count = $sync_result['synced_count'] ?? 0;
-            $published_count = 0;
             $publish_errors = array();
 
-            // Auto-publish if requested and site has auto-publish enabled
-            if ($auto_publish && get_option('autoseo_auto_publish', '0') === '1') {
-                global $wpdb;
-                $table_name = $wpdb->prefix . 'autoseo_articles';
-                
-                // Get all pending articles
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
-                $pending_articles = $wpdb->get_results(
-                    "SELECT id, title, autoseo_id FROM {$table_name} WHERE status = 'pending'"
-                );
+            // sync_articles() already publishes pending articles during the sync loop,
+            // so no separate publish pass is needed here. A previous version ran a second
+            // publish pass which caused duplicate WordPress posts via race conditions.
 
-                if (!empty($pending_articles)) {
-                    $publisher = new AutoSEO_Publisher();
-                    
-                    AutoSEO_Publisher::start_batch();
-
-                    try {
-                        foreach ($pending_articles as $article) {
-                            $this->log_debug("Auto-publishing article: {$article->title} (ID: {$article->autoseo_id})");
-                            
-                            $publish_result = $publisher->publish_article($article->id);
-                            
-                            if (is_wp_error($publish_result)) {
-                                $publish_errors[] = array(
-                                    'article_id' => $article->autoseo_id,
-                                    'title' => $article->title,
-                                    'error' => $publish_result->get_error_message(),
-                                );
-                                $this->log_debug("Failed to publish article {$article->autoseo_id}: " . $publish_result->get_error_message());
-                            } else {
-                                $published_count++;
-                                $this->log_debug("Successfully published article {$article->autoseo_id}");
-                            }
-                        }
-                    } finally {
-                        $batched_webhooks = AutoSEO_Publisher::end_batch();
-                    }
-
-                    if (!empty($batched_webhooks)) {
-                        $api = new AutoSEO_API();
-                        $api->send_webhook('articles_batch_published', array(
-                            'articles' => $batched_webhooks,
-                        ));
-                    }
-                }
-            }
-
-            $this->log_debug("Trigger sync completed - synced: {$synced_count}, published: {$published_count}");
+            $this->log_debug("Trigger sync completed - synced: {$synced_count}");
 
             $message = sprintf(
-                /* translators: 1: number of articles synced, 2: number of articles published */
-                __('Sync completed: %1$d articles synced, %2$d articles published', 'getautoseo-ai-content-publisher'),
-                $synced_count,
-                $published_count
+                /* translators: %d: number of articles synced */
+                __('Sync completed: %d articles synced', 'getautoseo-ai-content-publisher'),
+                $synced_count
             );
 
             return rest_ensure_response(array(
                 'success' => true,
                 'message' => $message,
                 'synced_count' => $synced_count,
-                'published_count' => $published_count,
+                'published_count' => $synced_count,
                 'sync_errors' => $sync_result['errors'] ?? array(),
                 'publish_errors' => $publish_errors,
             ));

@@ -48,9 +48,42 @@ class AutoSEO_Publisher {
         global $wpdb;
 
         $table_name = $wpdb->prefix . 'autoseo_articles';
-        
-        // Get article from sync table
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
+
+        // Atomic claim: UPDATE status to 'publishing' only if currently 'pending'.
+        // If another process already claimed this article, rows_affected = 0 → bail out.
+        // This prevents two concurrent publish_article() calls from both creating WP posts.
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $claimed = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table_name} SET status = 'publishing' WHERE id = %d AND status = 'pending'",
+            $article_table_id
+        ));
+
+        if (!$claimed) {
+            // Either another process is publishing, or the article is already published.
+            // Re-read to decide: if it has a post_id, update the existing post instead.
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            $article = $wpdb->get_row($wpdb->prepare(
+                "SELECT * FROM {$table_name} WHERE id = %d",
+                $article_table_id
+            ));
+
+            if ($article && $article->post_id) {
+                $existing_post = get_post($article->post_id);
+                if ($existing_post && $existing_post->post_status !== 'trash') {
+                    return $this->update_existing_article($article_table_id, $article, $existing_post);
+                }
+            }
+
+            $this->log_debug(sprintf(
+                'Publish skipped for article table ID %d: could not claim (status: %s)',
+                $article_table_id,
+                $article ? $article->status : 'not found'
+            ));
+            return new WP_Error('publish_skipped', __('Article already being published by another process', 'getautoseo-ai-content-publisher'));
+        }
+
+        // Re-read article after claiming
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $article = $wpdb->get_row($wpdb->prepare(
             "SELECT * FROM {$table_name} WHERE id = %d",
             $article_table_id
@@ -60,30 +93,26 @@ class AutoSEO_Publisher {
             return new WP_Error('article_not_found', __('Article not found in sync table', 'getautoseo-ai-content-publisher'));
         }
 
-        // Check if article already published
+        // Check if article already has a WordPress post linked
         if ($article->post_id) {
-            // Verify the post still exists
             $existing_post = get_post($article->post_id);
             if ($existing_post) {
-                // Check if post is trashed - don't update trashed posts
                 if ($existing_post->post_status === 'trash') {
                     $this->log_debug(sprintf(
-                        'Article "%s" (ID: %d) - WordPress post %d is trashed, skipping update',
+                        'Article "%s" (ID: %d) - WordPress post %d is trashed, will create new post',
                         $article->title,
                         $article->autoseo_id,
                         $article->post_id
                     ));
-                    // Clear the post_id since the post is trashed
+                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
                     $wpdb->update(
                         $table_name,
-                        array('post_id' => null, 'status' => 'pending'),
+                        array('post_id' => null),
                         array('id' => $article_table_id),
-                        array('%s', '%s'),
+                        array('%s'),
                         array('%d')
                     );
-                    // Continue to create a new post (fall through to duplicate check)
                 } else {
-                    // Post exists and is not trashed - UPDATE it with the latest content
                     $this->log_debug(sprintf(
                         'Article "%s" (ID: %d) already published - updating WordPress post (Post ID: %d, status: %s)',
                         $article->title,
@@ -91,7 +120,6 @@ class AutoSEO_Publisher {
                         $article->post_id,
                         $existing_post->post_status
                     ));
-                    
                     return $this->update_existing_article($article_table_id, $article, $existing_post);
                 }
             }
