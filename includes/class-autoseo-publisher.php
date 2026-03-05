@@ -474,6 +474,22 @@ class AutoSEO_Publisher {
         $new_hero_url = !empty($article->hero_image_url) ? $article->hero_image_url : $article->featured_image_url;
         $has_featured_image = has_post_thumbnail($existing_post->ID);
         
+        // Validate that the featured image attachment actually exists (file not deleted)
+        if ($has_featured_image) {
+            $thumbnail_id = get_post_thumbnail_id($existing_post->ID);
+            if ($thumbnail_id && !wp_get_attachment_url($thumbnail_id)) {
+                $has_featured_image = false;
+                delete_post_meta($existing_post->ID, '_thumbnail_id');
+                delete_post_meta($existing_post->ID, '_autoseo_hero_image_url');
+                $current_hero_url = '';
+                $this->log_debug(sprintf(
+                    'Hero image attachment %d for post %d is missing/deleted - will re-download',
+                    $thumbnail_id,
+                    $existing_post->ID
+                ));
+            }
+        }
+        
         // Determine if we should download the hero image
         // IMPORTANT: For posts created before v1.3.5, the meta won't exist
         // In that case, if thumbnail already exists, DON'T download - just store the URL
@@ -529,6 +545,19 @@ class AutoSEO_Publisher {
         // Handle infographic image - ONLY download if URL has ACTUALLY changed
         $current_infographic_url = get_post_meta($existing_post->ID, '_autoseo_infographic_image_url', true);
         $current_infographic_id = get_post_meta($existing_post->ID, '_autoseo_infographic_image_id', true);
+        
+        // Validate that the infographic attachment actually exists (file not deleted)
+        if (!empty($current_infographic_id) && !wp_get_attachment_url($current_infographic_id)) {
+            $this->log_debug(sprintf(
+                'Infographic attachment %d for post %d is missing/deleted - will re-download',
+                $current_infographic_id,
+                $existing_post->ID
+            ));
+            delete_post_meta($existing_post->ID, '_autoseo_infographic_image_id');
+            delete_post_meta($existing_post->ID, '_autoseo_infographic_image_url');
+            $current_infographic_id = '';
+            $current_infographic_url = '';
+        }
         
         // Determine if we should download the infographic
         $should_download_infographic = false;

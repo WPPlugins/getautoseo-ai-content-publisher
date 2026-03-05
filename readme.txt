@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.40
+Stable tag: 1.3.41
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -121,6 +121,10 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 = 1.3.31 =
 * FIXED: Explicitly set post_name (URL slug) when creating posts to prevent WordPress from sometimes failing to auto-generate SEO-friendly permalinks
 * This fixes rare cases where posts would get ?p=ID format URLs instead of proper slugs
+
+= 1.3.41 =
+* FIXED: Featured images and infographics not re-downloading when media attachments are deleted or missing
+* IMPROVED: Attachment validation now checks file existence before skipping image downloads
 
 = 1.3.30 =
 * NEW: Zero-click automatic setup - plugin now connects to AutoSEO immediately on activation
