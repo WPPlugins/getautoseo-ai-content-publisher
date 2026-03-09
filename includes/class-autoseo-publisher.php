@@ -443,7 +443,38 @@ class AutoSEO_Publisher {
                 '_autoseo_managed' => '1',
             ),
         );
-        
+
+        // Update post date if intended_published_at is provided and differs from current
+        if (!empty($article->intended_published_at)) {
+            $new_gmt = $article->intended_published_at;
+            $current_gmt = $existing_post->post_date_gmt;
+            if ($new_gmt !== $current_gmt) {
+                $post_data['post_date_gmt'] = $new_gmt;
+                $post_data['post_date'] = get_date_from_gmt($new_gmt);
+                $this->log_debug(sprintf(
+                    'Updating post date for post %d: old GMT=%s, new GMT=%s, new local=%s',
+                    $existing_post->ID,
+                    $current_gmt,
+                    $new_gmt,
+                    $post_data['post_date']
+                ));
+            }
+        }
+
+        // Update URL slug if the title has changed significantly
+        if (!empty($article->title) && $article->title !== $existing_post->post_title) {
+            $new_slug = sanitize_title($article->title);
+            if ($new_slug !== $existing_post->post_name) {
+                $post_data['post_name'] = $new_slug;
+                $this->log_debug(sprintf(
+                    'Updating post slug for post %d: old=%s, new=%s',
+                    $existing_post->ID,
+                    $existing_post->post_name,
+                    $new_slug
+                ));
+            }
+        }
+
         $this->log_debug(sprintf(
             'Updating WordPress post %d with content length: %d bytes',
             $existing_post->ID,

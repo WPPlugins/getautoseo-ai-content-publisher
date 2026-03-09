@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.41
+ * Version: 1.3.42
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.41');
+define('AUTOSEO_VERSION', '1.3.42');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -120,6 +120,9 @@ class AutoSEO_Plugin {
 
         // Inject infographic image into post content
         add_filter('the_content', array($this, 'inject_infographic_image_into_content'), 10);
+
+        // Fix Key Takeaways HTML structure (runs earliest to fix stray </div> before other filters)
+        add_filter('the_content', array($this, 'fix_key_takeaways_structure'), 3);
 
         // Add anchor IDs to headings for TOC linking (runs early to ensure IDs exist)
         add_filter('the_content', array($this, 'add_heading_anchor_ids'), 5);
@@ -2203,6 +2206,69 @@ class AutoSEO_Plugin {
         }
 
         return $allowed_tags;
+    }
+
+    /**
+     * Fix Key Takeaways HTML structure at render time.
+     *
+     * Older articles may have Key Takeaways without the <div class="key-takeaways"> wrapper,
+     * sometimes with a stray </div> that closes the FSE theme's wp-block-post-content container.
+     * This filter ensures the wrapper is always present and removes stray closing divs.
+     */
+    public function fix_key_takeaways_structure($content) {
+        if (!is_singular('post')) {
+            return $content;
+        }
+
+        $post = get_post();
+        if (!$post || !get_post_meta($post->ID, '_autoseo_article_id', true)) {
+            return $content;
+        }
+
+        // Already properly wrapped — nothing to do
+        if (preg_match('/<div[^>]*class="key-takeaways"[^>]*>/i', $content)) {
+            return $content;
+        }
+
+        // Case A: H2 + <ul>...</ul> + stray </div> — wrap and consume the stray closer
+        $replaced = preg_replace(
+            '/(<h2[^>]*>[^<]*<\/h2>\s*<ul>)(.*?)(<\/ul>)\s*<\/div>/is',
+            '<div class="key-takeaways">$1$2$3</div>',
+            $content,
+            1,
+            $count
+        );
+        if ($count > 0 && $replaced !== null) {
+            return $replaced;
+        }
+
+        // Case B: H2 + <ul>...</ul> with no wrapper at all — wrap using known headings
+        $known_headings = array(
+            'Key Takeaways', 'Puntos Clave', 'Points Cl(?:é|e)s', 'Wichtigste Erkenntnisse',
+            'Punti Chiave', 'Principais Conclus(?:õ|o)es', 'Belangrijkste Punten',
+            'Najwa(?:ż|z)niejsze Wnioski', 'Ключевые Выводы', '重要なポイント', '关键要点',
+            '핵심 요약', 'النقاط الرئيسية', 'נקודות מפתח', '(?:Ö|O)nemli Noktalar',
+            'Viktiga Slutsatser', 'Vigtigste Pointer', 'Viktige Punkter',
+            'T(?:ä|a)rkeimm(?:ä|a)t Havainnot', 'Legfontosabb Tudnival(?:ó|o)k',
+            'Kl(?:í|i)(?:č|c)ov(?:é|e) Poznatky', 'Concluzii Cheie',
+            'Ключов(?:і|i) Висновки', 'Βασικά Συμπεράσματα',
+            'ประเด็นสำคัญ', '(?:Đ|D)i(?:ể|e)m Ch(?:í|i)nh', 'Poin Penting',
+            'Perkara Utama', 'मुख्य बातें',
+        );
+        $headings_pattern = implode('|', $known_headings);
+
+        $replaced = preg_replace(
+            '/(<h2[^>]*>\s*(?:' . $headings_pattern . ')\s*<\/h2>\s*<ul>)(.*?)(<\/ul>)/isu',
+            '<div class="key-takeaways">$1$2$3</div>',
+            $content,
+            1,
+            $count
+        );
+        if ($count > 0 && $replaced !== null) {
+            return $replaced;
+        }
+
+        return $content;
     }
 
     /**
