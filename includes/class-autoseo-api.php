@@ -93,12 +93,13 @@ class AutoSEO_API {
         $lock_key   = 'sync_lock';
         $lock_value = wp_generate_uuid4();
 
-        // Try to acquire lock (auto-expires after 120 seconds to prevent deadlocks)
+        // Try to acquire lock (auto-expires after 300 seconds to prevent deadlocks)
+        // Increased from 120s to 300s because image downloads can take 60+ seconds per article
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $wpdb->query($wpdb->prepare(
             "DELETE FROM {$lock_table} WHERE setting_key = %s AND created_at < %s",
             $lock_key,
-            gmdate('Y-m-d H:i:s', time() - 120)
+            gmdate('Y-m-d H:i:s', time() - 300)
         ));
 
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -184,11 +185,13 @@ class AutoSEO_API {
         update_option('autoseo_last_sync_time', current_time('c'));
 
         // Recover articles stuck in 'publishing' status (process crashed mid-publish).
-        // Reset to 'pending' if they've been in 'publishing' for over 60 seconds.
+        // Reset to 'pending' if they've been in 'publishing' for over 300 seconds.
+        // Increased from 60s to 300s to match sync lock timeout and prevent
+        // resetting articles while image downloads are still in progress.
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $wpdb->query($wpdb->prepare(
             "UPDATE {$table_name} SET status = 'pending' WHERE status = 'publishing' AND synced_at < %s",
-            gmdate('Y-m-d H:i:s', time() - 60)
+            gmdate('Y-m-d H:i:s', time() - 300)
         ));
 
         // Check if this is the first sync (no articles in table yet)
@@ -214,34 +217,51 @@ class AutoSEO_API {
                     $article['id']
                 ));
 
-                // DUPLICATE PREVENTION: On first sync, check if a non-trashed WordPress post with this exact title already exists
-                // Excludes trashed posts so articles can be republished after user deletes old copies
+                // DUPLICATE PREVENTION (meta-based): Check if a post with this autoseo_id already exists via post meta
+                // This is the most reliable check - immune to title encoding issues and sync table resets
                 if ($is_first_sync || !$existing) {
-                    $title_query = new WP_Query(array(
+                    $meta_query = new WP_Query(array(
                         'post_type'              => 'post',
-                        'title'                  => $article['title'],
                         'post_status'            => array('publish', 'draft', 'pending', 'private', 'future'),
                         'posts_per_page'         => 1,
                         'no_found_rows'          => true,
                         'ignore_sticky_posts'    => true,
                         'update_post_term_cache' => false,
                         'update_post_meta_cache' => false,
+                        'meta_query'             => array(
+                            array(
+                                'key'   => '_autoseo_article_id',
+                                'value' => $article['id'],
+                            ),
+                        ),
                     ));
-                    $existing_post = !empty($title_query->posts) ? $title_query->posts[0] : null;
+                    $existing_post = !empty($meta_query->posts) ? $meta_query->posts[0] : null;
                     wp_reset_postdata();
-                    
+
+                    // Fallback: check by title if no meta match found
+                    if (!$existing_post) {
+                        $title_query = new WP_Query(array(
+                            'post_type'              => 'post',
+                            'title'                  => $article['title'],
+                            'post_status'            => array('publish', 'draft', 'pending', 'private', 'future'),
+                            'posts_per_page'         => 1,
+                            'no_found_rows'          => true,
+                            'ignore_sticky_posts'    => true,
+                            'update_post_term_cache' => false,
+                            'update_post_meta_cache' => false,
+                        ));
+                        $existing_post = !empty($title_query->posts) ? $title_query->posts[0] : null;
+                        wp_reset_postdata();
+                    }
+
                     if ($existing_post) {
-                        // Article with this exact title already exists in WordPress
-                        // Skip syncing this article to prevent duplicates
                         $this->log_debug(sprintf(
-                            'Skipping article "%s" (ID: %s) - WordPress post with exact title already exists (Post ID: %d)',
+                            'Skipping article "%s" (ID: %s) - WordPress post already exists (Post ID: %d)',
                             $article['title'],
                             $article['id'],
                             $existing_post->ID
                         ));
                         
-                        // Optionally, we can link the existing article if we want
-                        // This creates a record in our sync table pointing to the existing post
                         if (!$existing) {
                             $wpdb->insert(
                                 $table_name,
@@ -267,7 +287,7 @@ class AutoSEO_API {
                             );
                         }
                         
-                        continue; // Skip to next article
+                        continue;
                     }
                 }
 

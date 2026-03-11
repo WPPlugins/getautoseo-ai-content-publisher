@@ -125,7 +125,52 @@ class AutoSEO_Publisher {
             }
         }
 
-        // DUPLICATE PREVENTION: Check if a non-trashed post with this exact title already exists
+        // DUPLICATE PREVENTION (meta-based): Check if a post with this autoseo_id already exists
+        // This is the most reliable check because _autoseo_article_id is set atomically
+        // during wp_insert_post via meta_input, and is immune to title encoding issues
+        if (!empty($article->autoseo_id)) {
+            $meta_query = new WP_Query(array(
+                'post_type'              => 'post',
+                'post_status'            => array('publish', 'draft', 'pending', 'private', 'future'),
+                'posts_per_page'         => 1,
+                'no_found_rows'          => true,
+                'ignore_sticky_posts'    => true,
+                'update_post_term_cache' => false,
+                'update_post_meta_cache' => false,
+                'meta_query'             => array(
+                    array(
+                        'key'   => '_autoseo_article_id',
+                        'value' => $article->autoseo_id,
+                    ),
+                ),
+            ));
+            $existing_post_by_meta = !empty($meta_query->posts) ? $meta_query->posts[0] : null;
+            wp_reset_postdata();
+
+            if ($existing_post_by_meta && $existing_post_by_meta->post_status !== 'trash') {
+                $wpdb->update(
+                    $table_name,
+                    array(
+                        'post_id' => $existing_post_by_meta->ID,
+                        'status' => 'published',
+                    ),
+                    array('id' => $article_table_id),
+                    array('%d', '%s'),
+                    array('%d')
+                );
+
+                $this->log_debug(sprintf(
+                    'Article "%s" (autoseo_id: %s) found existing post by meta (Post ID: %d) - linking and updating',
+                    $article->title,
+                    $article->autoseo_id,
+                    $existing_post_by_meta->ID
+                ));
+
+                return $this->update_existing_article($article_table_id, $article, $existing_post_by_meta);
+            }
+        }
+
+        // DUPLICATE PREVENTION (title-based): Fallback check for posts without _autoseo_article_id meta
         // Excludes trashed posts so articles can be republished after user deletes old copies
         $title_query = new WP_Query(array(
             'post_type'              => 'post',
@@ -141,25 +186,23 @@ class AutoSEO_Publisher {
         wp_reset_postdata();
         
         if ($existing_post_by_title) {
-            // A WordPress post with this exact title already exists
-            // Link to it AND update its content to match AutoSEO
             $wpdb->update(
                 $table_name,
                 array(
                     'post_id' => $existing_post_by_title->ID,
+                    'status' => 'published',
                 ),
                 array('id' => $article_table_id),
-                array('%d'),
+                array('%d', '%s'),
                 array('%d')
             );
 
             $this->log_debug(sprintf(
-                'Article "%s" found existing WordPress post (ID: %d) - linking and updating content',
+                'Article "%s" found existing WordPress post by title (ID: %d) - linking and updating content',
                 $article->title,
                 $existing_post_by_title->ID
             ));
 
-            // Update the existing post with the latest content from AutoSEO
             return $this->update_existing_article($article_table_id, $article, $existing_post_by_title);
         }
 

@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.42
+ * Version: 1.3.43
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.42');
+define('AUTOSEO_VERSION', '1.3.43');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -509,6 +509,11 @@ class AutoSEO_Plugin {
         $this->add_faq_schema_column();
         $this->maybe_convert_tables_to_utf8mb4();
         
+        // One-time duplicate cleanup (added in 1.3.43)
+        if (version_compare($installed_version, '1.3.43', '<')) {
+            $this->cleanup_duplicate_posts();
+        }
+
         // If installed version is less than current, log the upgrade
         if (version_compare($installed_version, AUTOSEO_VERSION, '<')) {
             // Update the stored version
@@ -519,6 +524,62 @@ class AutoSEO_Plugin {
                 // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
                 error_log('[AutoSEO] Plugin upgraded from ' . $installed_version . ' to ' . AUTOSEO_VERSION);
             }
+        }
+    }
+
+    /**
+     * Remove duplicate WordPress posts created by AutoSEO.
+     * Groups posts by _autoseo_article_id meta, keeps the oldest, trashes the rest.
+     */
+    private function cleanup_duplicate_posts() {
+        global $wpdb;
+
+        // Find autoseo_article_ids that have more than one non-trashed post
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $duplicates = $wpdb->get_results(
+            "SELECT meta_value AS autoseo_id, COUNT(*) AS cnt, GROUP_CONCAT(post_id ORDER BY post_id ASC) AS post_ids
+             FROM {$wpdb->postmeta}
+             INNER JOIN {$wpdb->posts} ON {$wpdb->posts}.ID = {$wpdb->postmeta}.post_id
+             WHERE meta_key = '_autoseo_article_id'
+               AND {$wpdb->posts}.post_status NOT IN ('trash', 'auto-draft')
+             GROUP BY meta_value
+             HAVING cnt > 1"
+        );
+
+        if (empty($duplicates)) {
+            return;
+        }
+
+        $trashed_count = 0;
+
+        foreach ($duplicates as $dup) {
+            $post_ids = array_map('intval', explode(',', $dup->post_ids));
+            $keep_id = array_shift($post_ids); // Keep the oldest (lowest ID)
+
+            foreach ($post_ids as $trash_id) {
+                wp_trash_post($trash_id);
+                $trashed_count++;
+            }
+
+            // Update sync table to point to the kept post
+            $table_name = $wpdb->prefix . 'autoseo_articles';
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            $wpdb->update(
+                $table_name,
+                array('post_id' => $keep_id, 'status' => 'published'),
+                array('autoseo_id' => $dup->autoseo_id),
+                array('%d', '%s'),
+                array('%s')
+            );
+        }
+
+        if ($trashed_count > 0) {
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+            error_log(sprintf(
+                '[AutoSEO] Duplicate cleanup: trashed %d duplicate posts across %d articles',
+                $trashed_count,
+                count($duplicates)
+            ));
         }
     }
 
