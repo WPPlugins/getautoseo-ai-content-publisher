@@ -504,19 +504,9 @@ class AutoSEO_Publisher {
             }
         }
 
-        // Update URL slug if the title has changed significantly
-        if (!empty($article->title) && $article->title !== $existing_post->post_title) {
-            $new_slug = sanitize_title($article->title);
-            if ($new_slug !== $existing_post->post_name) {
-                $post_data['post_name'] = $new_slug;
-                $this->log_debug(sprintf(
-                    'Updating post slug for post %d: old=%s, new=%s',
-                    $existing_post->ID,
-                    $existing_post->post_name,
-                    $new_slug
-                ));
-            }
-        }
+        // IMPORTANT: Never update the slug on existing posts.
+        // Changing slugs breaks published URLs, kills SEO value, and causes 404s
+        // for anyone who bookmarked or linked to the original URL.
 
         $this->log_debug(sprintf(
             'Updating WordPress post %d with content length: %d bytes',
@@ -916,9 +906,7 @@ class AutoSEO_Publisher {
             update_post_meta($post_id, '_autoseo_faq_schema', $article->faq_schema);
         }
 
-        // Check if Yoast SEO is active
-        // Always call set_yoast_meta because it can set focus keyphrase from article keywords
-        // even if meta_description/meta_keywords are empty
+        // Set SEO plugin meta fields (Yoast or Rank Math)
         if ($this->is_yoast_active()) {
             $this->set_yoast_meta($post_id, $article);
             $this->log_debug(sprintf(
@@ -927,10 +915,17 @@ class AutoSEO_Publisher {
                 strlen($article->meta_description ?? ''),
                 $article->keywords ?? 'none'
             ));
-        } else {
-            // Yoast not installed - we'll use our custom meta output
+        } elseif ($this->is_rank_math_active()) {
+            $this->set_rank_math_meta($post_id, $article);
             $this->log_debug(sprintf(
-                'Yoast SEO not active - using custom meta for post %d',
+                'Set Rank Math SEO meta for post %d - description: %d chars, primary keyword: %s',
+                $post_id,
+                strlen($article->meta_description ?? ''),
+                $article->keywords ?? 'none'
+            ));
+        } else {
+            $this->log_debug(sprintf(
+                'No SEO plugin active - using custom meta for post %d',
                 $post_id
             ));
         }
@@ -990,11 +985,59 @@ class AutoSEO_Publisher {
             ));
         }
     }
+
+    /**
+     * Check if Rank Math SEO plugin is active
+     * 
+     * @return bool
+     */
+    private function is_rank_math_active() {
+        return defined('RANK_MATH_VERSION') || 
+               class_exists('RankMath') || 
+               class_exists('RankMath\\Helper');
+    }
+
+    /**
+     * Set Rank Math SEO meta fields
+     * 
+     * @param int $post_id WordPress post ID
+     * @param object $article Article data from sync table
+     */
+    private function set_rank_math_meta($post_id, $article) {
+        if (!empty($article->meta_description)) {
+            update_post_meta($post_id, 'rank_math_description', $article->meta_description);
+        }
+
+        $focus_keyphrase = '';
+        
+        if (!empty($article->keywords)) {
+            $keywords_array = array_map('trim', explode(',', $article->keywords));
+            if (!empty($keywords_array[0])) {
+                $focus_keyphrase = $keywords_array[0];
+            }
+        }
+        
+        if (empty($focus_keyphrase) && !empty($article->meta_keywords)) {
+            $meta_keywords_array = array_map('trim', explode(',', $article->meta_keywords));
+            if (!empty($meta_keywords_array[0])) {
+                $focus_keyphrase = $meta_keywords_array[0];
+            }
+        }
+        
+        if (!empty($focus_keyphrase)) {
+            update_post_meta($post_id, 'rank_math_focus_keyword', $focus_keyphrase);
+            $this->log_debug(sprintf(
+                'Set Rank Math focus keyword for post %d: "%s"',
+                $post_id,
+                $focus_keyphrase
+            ));
+        }
+    }
 }
 
 /**
  * AutoSEO Meta Output Handler
- * Handles outputting meta tags when Yoast SEO is not installed
+ * Handles outputting meta tags when no supported SEO plugin is installed
  */
 class AutoSEO_Meta_Output {
 
@@ -1002,24 +1045,32 @@ class AutoSEO_Meta_Output {
      * Initialize meta output hooks
      */
     public static function init() {
-        // Only add hooks if Yoast SEO is NOT active
-        if (!self::is_yoast_active()) {
+        // Only output our own meta tags if no supported SEO plugin handles them
+        if (!self::is_seo_plugin_active()) {
             add_action('wp_head', array(__CLASS__, 'output_meta_tags'), 1);
         }
 
-        // FAQ schema runs regardless of Yoast (Yoast does not auto-generate FAQPage schema)
+        // FAQ schema runs regardless of SEO plugins (they don't auto-generate FAQPage schema)
         add_action('wp_head', array(__CLASS__, 'output_faq_schema'), 2);
     }
 
     /**
-     * Check if Yoast SEO plugin is active
+     * Check if a supported SEO plugin (Yoast or Rank Math) is active.
+     * When one of these is active, we let it handle meta description output
+     * to avoid duplicate meta tags.
      * 
      * @return bool
      */
-    private static function is_yoast_active() {
-        return defined('WPSEO_VERSION') || 
-               class_exists('WPSEO_Meta') || 
-               function_exists('wpseo_init');
+    private static function is_seo_plugin_active() {
+        // Yoast SEO
+        if (defined('WPSEO_VERSION') || class_exists('WPSEO_Meta') || function_exists('wpseo_init')) {
+            return true;
+        }
+        // Rank Math
+        if (defined('RANK_MATH_VERSION') || class_exists('RankMath') || class_exists('RankMath\\Helper')) {
+            return true;
+        }
+        return false;
     }
 
     /**
