@@ -346,28 +346,45 @@ class AutoSEO_API {
                         continue;
                     }
                     
-                    // If already published, update the WordPress post only if content changed
+                    // If already published, check that the WP post is still alive,
+                    // then update it only if content has changed.
                     if ($is_already_published) {
-                        // Skip update if the article hasn't changed since last sync.
-                        // API updated_at is UTC ISO 8601; synced_at is WordPress local time, so convert to UTC for comparison.
-                        $api_updated_at = !empty($article['updated_at']) ? strtotime($article['updated_at']) : 0;
-                        $synced_at_utc = !empty($existing->synced_at) ? strtotime(get_gmt_from_date($existing->synced_at)) : 0;
-
-                        if ($api_updated_at > 0 && $synced_at_utc > 0 && $api_updated_at <= $synced_at_utc) {
-                            $this->log_debug(sprintf(
-                                'Skipping unchanged article "%s" (API updated_at: %s, synced_at: %s UTC)',
-                                $article['title'],
-                                $article['updated_at'] ?? 'unknown',
-                                gmdate('Y-m-d H:i:s', $synced_at_utc)
-                            ));
-                            $synced_count++;
-                            continue;
-                        }
-
+                        // FIRST: verify the WordPress post still exists and isn't trashed.
+                        // This must run before the skip-unchanged check, otherwise trashed
+                        // posts are never detected and the article stays in limbo forever.
                         $wp_post = get_post($existing->post_id);
-                        if ($wp_post && $wp_post->post_status !== 'trash') {
+                        if (!$wp_post || $wp_post->post_status === 'trash') {
+                            $this->log_debug(sprintf(
+                                'WordPress post %d for article "%s" was trashed/deleted, will republish',
+                                $existing->post_id,
+                                $article['title']
+                            ));
+                            $wpdb->update(
+                                $table_name,
+                                array('post_id' => null, 'status' => 'pending'),
+                                array('id' => $existing->id),
+                                array('%s', '%s'),
+                                array('%d')
+                            );
+                            $article_data['status'] = 'pending';
+                        } else {
+                            // Post is alive -- skip update if article content hasn't changed.
+                            // API updated_at is UTC ISO 8601; synced_at is WordPress local time, so convert to UTC for comparison.
+                            $api_updated_at = !empty($article['updated_at']) ? strtotime($article['updated_at']) : 0;
+                            $synced_at_utc = !empty($existing->synced_at) ? strtotime(get_gmt_from_date($existing->synced_at)) : 0;
+
+                            if ($api_updated_at > 0 && $synced_at_utc > 0 && $api_updated_at <= $synced_at_utc) {
+                                $this->log_debug(sprintf(
+                                    'Skipping unchanged article "%s" (API updated_at: %s, synced_at: %s UTC)',
+                                    $article['title'],
+                                    $article['updated_at'] ?? 'unknown',
+                                    gmdate('Y-m-d H:i:s', $synced_at_utc)
+                                ));
+                                $synced_count++;
+                                continue;
+                            }
+
                             $publisher = new AutoSEO_Publisher();
-                            // Refresh the article data from database to include updated content
                             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
                             $refreshed_article = $wpdb->get_row($wpdb->prepare(
                                 "SELECT * FROM {$table_name} WHERE id = %d",
@@ -389,23 +406,6 @@ class AutoSEO_API {
                                     $update_result->get_error_message()
                                 );
                             }
-                        } else {
-                            // Post was trashed or doesn't exist, treat as new
-                            $this->log_debug(sprintf(
-                                'WordPress post %d for article "%s" was trashed/deleted, will republish',
-                                $existing->post_id,
-                                $article['title']
-                            ));
-                            // Clear the post_id and mark as pending for republishing
-                            $wpdb->update(
-                                $table_name,
-                                array('post_id' => null, 'status' => 'pending'),
-                                array('id' => $existing->id),
-                                array('%s', '%s'),
-                                array('%d')
-                            );
-                            // Fall through to publish logic below
-                            $article_data['status'] = 'pending';
                         }
                     }
                 } else {
