@@ -291,6 +291,18 @@ class AutoSEO_API {
                     }
                 }
 
+                // Skip articles that were trashed by the WordPress user.
+                // They stay in 'trashed' status until explicitly re-published
+                // from the AutoSEO dashboard (which would reset them to 'pending').
+                if ($existing && $existing->status === 'trashed') {
+                    $this->log_debug(sprintf(
+                        'Skipping trashed article "%s" (trashed by WordPress user)',
+                        $article['title']
+                    ));
+                    $synced_count++;
+                    continue;
+                }
+
                 // Check if article already published to WordPress (has a post_id)
                 // Also treat 'publishing' status as already-in-progress to avoid race conditions
                 $is_already_published = $existing && (!empty($existing->post_id) || $existing->status === 'publishing');
@@ -354,19 +366,30 @@ class AutoSEO_API {
                         // posts are never detected and the article stays in limbo forever.
                         $wp_post = get_post($existing->post_id);
                         if (!$wp_post || $wp_post->post_status === 'trash') {
+                            // User (or another plugin) trashed/deleted this post.
+                            // Respect that decision: mark as trashed in our table and notify
+                            // AutoSEO so the dashboard reflects the correct state.
+                            // Do NOT republish — if the user wants it back, they can
+                            // restore from trash or re-publish from the AutoSEO dashboard.
                             $this->log_debug(sprintf(
-                                'WordPress post %d for article "%s" was trashed/deleted, will republish',
+                                'WordPress post %d for article "%s" was trashed/deleted by user, marking as trashed',
                                 $existing->post_id,
                                 $article['title']
                             ));
                             $wpdb->update(
                                 $table_name,
-                                array('post_id' => null, 'status' => 'pending'),
+                                array('post_id' => null, 'status' => 'trashed'),
                                 array('id' => $existing->id),
                                 array('%s', '%s'),
                                 array('%d')
                             );
-                            $article_data['status'] = 'pending';
+
+                            $this->send_webhook('article_trashed', array(
+                                'article_id' => $article['id'],
+                            ));
+
+                            $synced_count++;
+                            continue;
                         } else {
                             // Post is alive -- skip update if article content hasn't changed.
                             // API updated_at is UTC ISO 8601; synced_at is WordPress local time, so convert to UTC for comparison.
