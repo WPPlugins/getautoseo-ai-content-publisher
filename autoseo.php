@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.47
+ * Version: 1.3.48
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.47');
+define('AUTOSEO_VERSION', '1.3.48');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -111,10 +111,10 @@ class AutoSEO_Plugin {
         add_action('wp_ajax_autoseo_toggle_debug', array($this, 'ajax_toggle_debug'));
         add_action('wp_ajax_autoseo_auto_verify', array($this, 'ajax_attempt_auto_verification'));
 
-        // Prevent editing of AutoSEO articles through user capabilities
+        // AutoSEO article edit protection (content read-only, meta boxes remain editable for Rank Math etc.)
         add_action('admin_notices', array($this, 'show_autoseo_edit_notice'));
-        add_filter('user_can_edit_post', array($this, 'prevent_autoseo_article_editing'), 10, 3);
         add_action('admin_head', array($this, 'add_autoseo_article_styles'));
+        add_action('admin_footer', array($this, 'add_autoseo_content_readonly_script'));
         add_filter('post_row_actions', array($this, 'modify_autoseo_article_row_actions'), 10, 2);
         add_filter('use_block_editor_for_post', array($this, 'disable_gutenberg_for_autoseo_articles'), 10, 2);
 
@@ -2126,16 +2126,6 @@ class AutoSEO_Plugin {
     }
 
     /**
-     * Prevent editing of AutoSEO articles through user capabilities
-     */
-    public function prevent_autoseo_article_editing($can_edit, $post_id, $user_id) {
-        if ($this->is_autoseo_article($post_id)) {
-            return false;
-        }
-        return $can_edit;
-    }
-
-    /**
      * Show notice when viewing AutoSEO article in editor
      */
     public function show_autoseo_edit_notice() {
@@ -2154,7 +2144,7 @@ class AutoSEO_Plugin {
                                 <?php esc_html_e('AutoSEO Managed Article', 'getautoseo-ai-content-publisher'); ?>
                             </h3>
                             <p style="margin: 0;">
-                                <?php esc_html_e('This article is managed by AutoSEO. To make changes, please edit it on your AutoSEO dashboard.', 'getautoseo-ai-content-publisher'); ?>
+                                <?php esc_html_e('The content of this article is managed by AutoSEO and is read-only. You can still edit SEO settings, categories, tags, and other meta fields below.', 'getautoseo-ai-content-publisher'); ?>
                             </p>
                         </div>
                     </div>
@@ -2162,6 +2152,75 @@ class AutoSEO_Plugin {
                 <?php
             }
         }
+    }
+
+    /**
+     * Make the content editor read-only for AutoSEO articles via JavaScript.
+     * Meta boxes (Rank Math, Yoast, categories, tags, etc.) remain fully editable.
+     */
+    public function add_autoseo_content_readonly_script() {
+        global $pagenow, $post;
+
+        if (($pagenow !== 'post.php' && $pagenow !== 'post-new.php') || !isset($post->ID)) {
+            return;
+        }
+
+        if (!$this->is_autoseo_article($post->ID)) {
+            return;
+        }
+        ?>
+        <script>
+        jQuery(document).ready(function($) {
+            // Classic editor: make title and content fields read-only
+            $('#title').prop('readonly', true).css('background-color', '#f0f0f0');
+            $('#content').prop('readonly', true).css('background-color', '#f0f0f0');
+
+            // Disable TinyMCE editing if loaded
+            if (typeof tinymce !== 'undefined') {
+                var checkEditor = setInterval(function() {
+                    var editor = tinymce.get('content');
+                    if (editor) {
+                        editor.on('init', function() {
+                            editor.getBody().setAttribute('contenteditable', 'false');
+                            editor.getBody().style.backgroundColor = '#f0f0f0';
+                            editor.getBody().style.opacity = '0.8';
+                        });
+                        if (editor.initialized) {
+                            editor.getBody().setAttribute('contenteditable', 'false');
+                            editor.getBody().style.backgroundColor = '#f0f0f0';
+                            editor.getBody().style.opacity = '0.8';
+                        }
+                        clearInterval(checkEditor);
+                    }
+                }, 200);
+            }
+
+            // Add overlay label to the content editor area
+            $('#postdivrich, #post-body-content').find('#wp-content-wrap').css('position', 'relative');
+        });
+        </script>
+        <style>
+            /* Dim the content editor to signal read-only, keep meta boxes fully visible */
+            body.post-php .autoseo-readonly-editor #titlewrap,
+            body.post-php .autoseo-readonly-editor #postdivrich {
+                position: relative;
+            }
+            body.post-php .autoseo-readonly-editor #titlewrap::after,
+            body.post-php .autoseo-readonly-editor #postdivrich::after {
+                content: "";
+                position: absolute;
+                top: 0; left: 0; right: 0; bottom: 0;
+                background: rgba(255,255,255,0.3);
+                pointer-events: none;
+                z-index: 5;
+            }
+        </style>
+        <script>
+        jQuery(document).ready(function($) {
+            $('#post-body-content').addClass('autoseo-readonly-editor');
+        });
+        </script>
+        <?php
     }
 
     /**
@@ -2215,10 +2274,10 @@ class AutoSEO_Plugin {
      */
     public function modify_autoseo_article_row_actions($actions, $post) {
         if ($this->is_autoseo_article($post->ID)) {
-            // Remove edit action
-            unset($actions['edit']);
+            // Remove inline/quick edit (content is managed by AutoSEO)
             unset($actions['inline hide-if-no-js']);
             
+            // Keep the Edit link so users can access meta boxes (Rank Math, Yoast, categories, etc.)
             // Add note that it's managed by AutoSEO
             $actions['autoseo_note'] = '<span class="autoseo-edit-notice">' . __('Managed by AutoSEO', 'getautoseo-ai-content-publisher') . '</span>';
             
