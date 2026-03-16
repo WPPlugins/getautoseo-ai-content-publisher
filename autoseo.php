@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.46
+ * Version: 1.3.47
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.46');
+define('AUTOSEO_VERSION', '1.3.47');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -133,9 +133,8 @@ class AutoSEO_Plugin {
         // Hook for when posts are published (including manual publishing in WP admin)
         add_action('transition_post_status', array($this, 'handle_post_status_transition'), 10, 3);
 
-        // Plugin activation/deactivation
-        register_activation_hook(__FILE__, array($this, 'activate'));
-        register_deactivation_hook(__FILE__, array($this, 'deactivate'));
+        // Deferred rewrite rules flush (set during activation to avoid .htaccess issues on slow hosts)
+        add_action('admin_init', array($this, 'maybe_flush_rewrite_rules'));
     }
 
     /**
@@ -460,8 +459,22 @@ class AutoSEO_Plugin {
             update_option('autoseo_pending_auto_verification', '1');
         }
 
-        // Flush rewrite rules
-        flush_rewrite_rules();
+        // Defer rewrite rules flush to next admin page load to avoid .htaccess
+        // corruption on slow/managed hosts (e.g. GoDaddy) where direct flush
+        // during activation can timeout or conflict with hosting-level .htaccess rules
+        set_transient('autoseo_flush_rewrite_rules', '1', 300);
+    }
+
+    /**
+     * Flush rewrite rules on next admin page load (deferred from activation).
+     * This avoids writing to .htaccess during the activation hook, which can
+     * fail or produce corrupt output on managed/slow hosting environments.
+     */
+    public function maybe_flush_rewrite_rules() {
+        if (get_transient('autoseo_flush_rewrite_rules')) {
+            delete_transient('autoseo_flush_rewrite_rules');
+            flush_rewrite_rules();
+        }
     }
 
     /**
