@@ -343,10 +343,19 @@ class AutoSEO_API {
                 );
 
                 if ($existing) {
+                    // For already-published articles, preserve old synced_at during the
+                    // initial DB update. Only bump it after successful processing.
+                    // This ensures failed updates (e.g. image download timeout) are
+                    // retried on the next sync instead of being permanently skipped.
+                    $update_data = $article_data;
+                    if ($is_already_published) {
+                        $update_data['synced_at'] = $existing->synced_at;
+                    }
+
                     // Update existing article in sync table
                     $update_result = $wpdb->update(
                         $table_name,
-                        $article_data,
+                        $update_data,
                         array('autoseo_id' => $article['id']),
                         array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
                         array('%s')
@@ -415,13 +424,49 @@ class AutoSEO_API {
                             ));
                             $update_result = $publisher->update_existing_article($existing->id, $refreshed_article, $wp_post, true);
                             if (!is_wp_error($update_result)) {
+                                // Verify all expected assets were actually downloaded.
+                                // If an image download failed silently, preserve old synced_at
+                                // so the article is retried on the next sync.
+                                $assets_complete = true;
+                                if (!empty($article['infographic_image_url']) && !get_post_meta($wp_post->ID, '_autoseo_infographic_image_id', true)) {
+                                    $assets_complete = false;
+                                    $this->log_debug(sprintf(
+                                        'Infographic download incomplete for post %d ("%s") - will retry on next sync',
+                                        $wp_post->ID,
+                                        $article['title']
+                                    ));
+                                }
+                                if (!empty($article['hero_image_url']) && !has_post_thumbnail($wp_post->ID)) {
+                                    $assets_complete = false;
+                                    $this->log_debug(sprintf(
+                                        'Hero image download incomplete for post %d ("%s") - will retry on next sync',
+                                        $wp_post->ID,
+                                        $article['title']
+                                    ));
+                                }
+
+                                if ($assets_complete) {
+                                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                                    $wpdb->update(
+                                        $table_name,
+                                        array('synced_at' => current_time('mysql')),
+                                        array('id' => $existing->id),
+                                        array('%s'),
+                                        array('%d')
+                                    );
+                                }
                                 $synced_count++;
                                 $this->log_debug(sprintf(
-                                    'Updated existing WordPress post %d for article "%s"',
+                                    'Updated existing WordPress post %d for article "%s"%s',
                                     $existing->post_id,
-                                    $article['title']
+                                    $article['title'],
+                                    $assets_complete ? '' : ' (assets incomplete, synced_at preserved for retry)'
                                 ));
                             } else {
+                                $this->log_debug(sprintf(
+                                    'Failed to update article "%s" - synced_at preserved for retry on next sync',
+                                    $article['title']
+                                ));
                                 $errors[] = sprintf(
                                     /* translators: 1: article title, 2: error message */
                                     __('Failed to update article "%1$s": %2$s', 'getautoseo-ai-content-publisher'),
