@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.50
+ * Version: 1.3.51
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.50');
+define('AUTOSEO_VERSION', '1.3.51');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -498,6 +498,7 @@ class AutoSEO_Plugin {
         $this->add_content_markdown_column();
         $this->add_intended_published_at_column();
         $this->add_faq_schema_column();
+        $this->add_settings_created_at_column();
         
         // Set transient to prevent running again for 1 hour
         set_transient($transient_key, '1', HOUR_IN_SECONDS);
@@ -520,6 +521,7 @@ class AutoSEO_Plugin {
         $this->add_content_markdown_column();
         $this->add_intended_published_at_column();
         $this->add_faq_schema_column();
+        $this->add_settings_created_at_column();
         $this->maybe_convert_tables_to_utf8mb4();
         
         // One-time duplicate cleanup (added in 1.3.43)
@@ -1380,6 +1382,38 @@ class AutoSEO_Plugin {
             } else {
                 // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
                 error_log('[AutoSEO] Added faq_schema column for FAQ structured data');
+            }
+        }
+    }
+
+    /**
+     * Ensure the autoseo_settings table has a created_at column.
+     * Older installations may have been created without it, causing the sync lock
+     * cleanup query to fail silently and permanently block syncs.
+     */
+    private function add_settings_created_at_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_settings';
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'created_at'
+        ));
+
+        if (empty($column_exists)) {
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $result = $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN created_at datetime DEFAULT CURRENT_TIMESTAMP"
+            );
+            if ($result !== false) {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Added created_at column to settings table');
+
+                // Clear any stuck sync locks from before this migration
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                $wpdb->delete($table_name, array('setting_key' => 'sync_lock'), array('%s'));
             }
         }
     }

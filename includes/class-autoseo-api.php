@@ -92,16 +92,41 @@ class AutoSEO_API {
         // Uses a DB row lock: INSERT succeeds only for the first caller; others bail out.
         $lock_table = $wpdb->prefix . 'autoseo_settings';
         $lock_key   = 'sync_lock';
-        $lock_value = wp_generate_uuid4();
+        $lock_value = time() . '|' . wp_generate_uuid4();
+        $lock_max_age = 300; // seconds
 
-        // Try to acquire lock (auto-expires after 300 seconds to prevent deadlocks)
-        // Increased from 120s to 300s because image downloads can take 60+ seconds per article
+        // Clean up expired locks using TWO strategies for robustness:
+        // 1. Parse timestamp from lock value (works even without created_at column)
+        // 2. Fall back to created_at column if available
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $wpdb->query($wpdb->prepare(
-            "DELETE FROM {$lock_table} WHERE setting_key = %s AND created_at < %s",
-            $lock_key,
-            gmdate('Y-m-d H:i:s', time() - 300)
+        $existing_lock = $wpdb->get_row($wpdb->prepare(
+            "SELECT id, setting_value FROM {$lock_table} WHERE setting_key = %s LIMIT 1",
+            $lock_key
         ));
+
+        if ($existing_lock) {
+            $should_clear = false;
+            $lock_parts = explode('|', $existing_lock->setting_value, 2);
+
+            if (is_numeric($lock_parts[0]) && (time() - intval($lock_parts[0])) > $lock_max_age) {
+                $should_clear = true;
+                $this->log_debug(sprintf(
+                    'Clearing expired sync lock (age: %ds, max: %ds)',
+                    time() - intval($lock_parts[0]),
+                    $lock_max_age
+                ));
+            } elseif (!is_numeric($lock_parts[0])) {
+                // Legacy lock without timestamp — clear unconditionally since
+                // we can't determine its age (created_at column may not exist)
+                $should_clear = true;
+                $this->log_debug('Clearing legacy sync lock (no embedded timestamp)');
+            }
+
+            if ($should_clear) {
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                $wpdb->delete($lock_table, array('id' => $existing_lock->id), array('%d'));
+            }
+        }
 
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $lock_acquired = $wpdb->query($wpdb->prepare(

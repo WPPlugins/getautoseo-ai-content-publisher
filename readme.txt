@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.50
+Stable tag: 1.3.51
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -111,6 +111,12 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 4. Article Preview - Review content before publishing
 
 == Changelog ==
+
+= 1.3.51 =
+* FIXED: Sync lock stuck permanently on sites where settings table lacked created_at column
+* Sync lock now embeds timestamp in lock value for robust expiry without relying on DB columns
+* Legacy locks (without embedded timestamp) are cleared unconditionally on next sync attempt
+* Added settings table migration to add created_at column and clear any stuck locks
 
 = 1.3.40 =
 * FIXED: Race condition that caused duplicate WordPress posts when concurrent sync operations ran simultaneously
