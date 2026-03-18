@@ -554,7 +554,9 @@
                         alert('Articles synced successfully!\n\n' + syncedCount + ' articles synced');
                         location.reload();
                     } else {
-                        alert(autoseo_ajax.strings.error + '\n\n' + response.data.message);
+                        var errorMsg = response.data.friendly_message || response.data.message;
+                        alert(autoseo_ajax.strings.error + '\n\n' + errorMsg);
+                        location.reload();
                     }
                 }).fail(function() {
                     alert(autoseo_ajax.strings.error + ': Sync failed');

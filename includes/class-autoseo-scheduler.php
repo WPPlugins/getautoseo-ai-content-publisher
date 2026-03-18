@@ -122,9 +122,14 @@ class AutoSEO_Scheduler {
             $result = $api->sync_articles();
 
             if (is_wp_error($result)) {
-                $this->log_debug('Auto-sync failed: ' . $result->get_error_message());
+                $error_message = $result->get_error_message();
+                $this->log_debug('Auto-sync failed: ' . $error_message);
+                self::store_sync_error($error_message);
             } else {
                 $this->log_debug('Auto-sync completed: ' . $result['synced_count'] . ' articles synced');
+                
+                // Clear connection error on successful API call (individual article errors are different)
+                self::clear_sync_error();
                 
                 // Log errors if any
                 if (!empty($result['errors'])) {
@@ -142,6 +147,7 @@ class AutoSEO_Scheduler {
             }
         } catch (Exception $e) {
             $this->log_debug('Auto-sync exception: ' . $e->getMessage());
+            self::store_sync_error($e->getMessage());
         }
     }
 
@@ -177,6 +183,55 @@ class AutoSEO_Scheduler {
         }
 
         return date_i18n(get_option('date_format') . ' ' . get_option('time_format'), $timestamp);
+    }
+
+    /**
+     * Store a sync connection error for display in the admin UI
+     */
+    public static function store_sync_error($error_message) {
+        if (empty(trim($error_message))) {
+            return;
+        }
+
+        $error_data = array(
+            'message' => $error_message,
+            'timestamp' => current_time('c'),
+            'friendly_message' => self::get_friendly_error_message($error_message),
+        );
+        update_option('autoseo_sync_error', $error_data, false);
+    }
+
+    /**
+     * Clear the stored sync error (called on successful sync)
+     */
+    public static function clear_sync_error() {
+        delete_option('autoseo_sync_error');
+    }
+
+    /**
+     * Get the stored sync error, or null if none
+     */
+    public static function get_sync_error() {
+        return get_option('autoseo_sync_error', null);
+    }
+
+    /**
+     * Translate technical cURL/connection errors into actionable user-facing messages
+     */
+    private static function get_friendly_error_message($error_message) {
+        if (strpos($error_message, 'cURL error 7') !== false || strpos($error_message, 'Failed to connect') !== false) {
+            return __('Your hosting provider is blocking connections to getautoseo.com. Please contact your hosting provider and ask them to whitelist outbound connections to getautoseo.com.', 'getautoseo-ai-content-publisher');
+        }
+        if (strpos($error_message, 'cURL error 28') !== false || strpos($error_message, 'timed out') !== false) {
+            return __('The connection to getautoseo.com timed out. This is usually a temporary issue. If it persists, contact your hosting provider.', 'getautoseo-ai-content-publisher');
+        }
+        if (strpos($error_message, 'cURL error 6') !== false || strpos($error_message, 'Could not resolve') !== false) {
+            return __('Your server cannot resolve getautoseo.com. Please check your DNS settings or contact your hosting provider.', 'getautoseo-ai-content-publisher');
+        }
+        if (strpos($error_message, 'cURL error 35') !== false || strpos($error_message, 'SSL') !== false) {
+            return __('There is an SSL/TLS error connecting to getautoseo.com. Please contact your hosting provider to update their SSL certificates.', 'getautoseo-ai-content-publisher');
+        }
+        return null;
     }
 
     /**

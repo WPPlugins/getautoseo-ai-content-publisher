@@ -11,6 +11,21 @@ if (!defined('ABSPATH')) {
 <div class="wrap" id="autoseo-settings">
     <h1><?php esc_html_e('AutoSEO Settings', 'getautoseo-ai-content-publisher'); ?></h1>
 
+    <?php
+    $autoseo_sync_error = AutoSEO_Scheduler::get_sync_error();
+    if (is_array($autoseo_sync_error) && !empty($autoseo_sync_error['message'])):
+        $friendly = !empty($autoseo_sync_error['friendly_message']) ? $autoseo_sync_error['friendly_message'] : $autoseo_sync_error['message'];
+    ?>
+    <div class="notice notice-error" style="margin: 15px 0; padding: 12px 15px; border-left-color: #dc3232;">
+        <p style="margin: 0 0 6px; font-size: 14px;">
+            <strong>⚠ <?php esc_html_e('Article sync is failing', 'getautoseo-ai-content-publisher'); ?></strong>
+        </p>
+        <p style="margin: 0; font-size: 13px;">
+            <?php echo esc_html($friendly); ?>
+        </p>
+    </div>
+    <?php endif; ?>
+
     <div class="autoseo-settings-content">
         <form method="post" action="options.php">
             <?php settings_fields('autoseo_settings'); ?>

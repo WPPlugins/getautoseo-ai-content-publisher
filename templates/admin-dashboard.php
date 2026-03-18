@@ -42,6 +42,30 @@ $autoseo_api_connection = empty(get_option('autoseo_api_key')) ? false : true;
     </div>
     <?php endif; ?>
 
+    <?php
+    $autoseo_sync_error = AutoSEO_Scheduler::get_sync_error();
+    if (is_array($autoseo_sync_error) && !empty($autoseo_sync_error['message'])):
+        $friendly = !empty($autoseo_sync_error['friendly_message']) ? $autoseo_sync_error['friendly_message'] : $autoseo_sync_error['message'];
+        $error_time = !empty($autoseo_sync_error['timestamp']) ? human_time_diff(strtotime($autoseo_sync_error['timestamp']), current_time('timestamp')) . ' ' . esc_html__('ago', 'getautoseo-ai-content-publisher') : '';
+    ?>
+    <div class="notice notice-error" style="margin: 15px 0; padding: 12px 15px; border-left-color: #dc3232;">
+        <p style="margin: 0 0 6px; font-size: 14px;">
+            <strong>⚠ <?php esc_html_e('Article sync is failing', 'getautoseo-ai-content-publisher'); ?></strong>
+        </p>
+        <p style="margin: 0 0 6px; font-size: 13px;">
+            <?php echo esc_html($friendly); ?>
+        </p>
+        <?php if ($error_time): ?>
+        <p style="margin: 0; font-size: 12px; color: #666;">
+            <?php
+            /* translators: %s: human-readable time difference (e.g. "2 hours ago") */
+            printf(esc_html__('Last error: %s', 'getautoseo-ai-content-publisher'), esc_html($error_time));
+            ?>
+        </p>
+        <?php endif; ?>
+    </div>
+    <?php endif; ?>
+
     <!-- Stats Cards -->
     <div class="autoseo-stats-grid">
         <div class="autoseo-stat-card">

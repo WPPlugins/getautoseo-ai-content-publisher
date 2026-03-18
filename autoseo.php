@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.49
+ * Version: 1.3.50
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.49');
+define('AUTOSEO_VERSION', '1.3.50');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -1531,12 +1531,17 @@ class AutoSEO_Plugin {
             $result = $api->sync_articles();
             
             if (is_wp_error($result)) {
+                $error_message = $result->get_error_message();
+                AutoSEO_Scheduler::store_sync_error($error_message);
+                $stored_error = AutoSEO_Scheduler::get_sync_error();
                 wp_send_json_error(array(
-                    'message' => $result->get_error_message()
+                    'message' => $error_message,
+                    'friendly_message' => is_array($stored_error) ? ($stored_error['friendly_message'] ?? null) : null,
                 ));
                 return;
             }
             
+            AutoSEO_Scheduler::clear_sync_error();
             wp_send_json_success(array(
                 'message' => $result['message'],
                 'synced_count' => $result['synced_count'],
@@ -1544,8 +1549,12 @@ class AutoSEO_Plugin {
             ));
             
         } catch (Exception $e) {
+            $error_message = $e->getMessage();
+            AutoSEO_Scheduler::store_sync_error($error_message);
+            $stored_error = AutoSEO_Scheduler::get_sync_error();
             wp_send_json_error(array(
-                'message' => 'Sync failed: ' . $e->getMessage()
+                'message' => 'Sync failed: ' . $error_message,
+                'friendly_message' => is_array($stored_error) ? ($stored_error['friendly_message'] ?? null) : null,
             ));
         }
     }
@@ -1629,7 +1638,9 @@ class AutoSEO_Plugin {
             ),
         ));
 
-        // Trigger sync endpoint - allows AutoSEO server to trigger immediate article sync
+        // Trigger sync endpoint - allows AutoSEO server to trigger immediate article sync.
+        // Supports push mode: if 'articles' array is included, they are processed directly
+        // without the plugin needing to make an outbound API call.
         register_rest_route('autoseo/v1', '/trigger-sync', array(
             'methods' => 'POST',
             'callback' => array($this, 'rest_trigger_sync'),
@@ -1642,7 +1653,36 @@ class AutoSEO_Plugin {
                     'description' => 'Whether to auto-publish synced articles (if site has auto-publish enabled)',
                     'sanitize_callback' => 'rest_sanitize_boolean',
                 ),
+                'articles' => array(
+                    'required' => false,
+                    'type' => 'array',
+                    'default' => null,
+                    'description' => 'Articles pushed from the server for direct processing (bypasses outbound API call)',
+                    'validate_callback' => function ($value) {
+                        if ($value === null) {
+                            return true;
+                        }
+                        if (!is_array($value)) {
+                            return new WP_Error('invalid_articles', 'articles must be an array');
+                        }
+                        foreach ($value as $article) {
+                            if (!is_array($article) || empty($article['id']) || empty($article['title'])) {
+                                return new WP_Error('invalid_article', 'Each article must have id and title');
+                            }
+                        }
+                        return true;
+                    },
+                ),
             ),
+        ));
+
+        // Push image endpoint - allows AutoSEO server to push images directly to WP media library.
+        // Used after push-mode article sync to attach hero/infographic images without the WP server
+        // needing to make outbound HTTPS requests to download them.
+        register_rest_route('autoseo/v1', '/push-image', array(
+            'methods' => 'POST',
+            'callback' => array($this, 'rest_push_image'),
+            'permission_callback' => array($this, 'rest_api_permission_check'),
         ));
     }
 
@@ -1975,19 +2015,25 @@ class AutoSEO_Plugin {
      */
     public function rest_trigger_sync($request) {
         $auto_publish = $request->get_param('auto_publish');
+        $pushed_articles = $request->get_param('articles');
         
-        $this->log_debug("Trigger sync requested from AutoSEO server (auto_publish: " . ($auto_publish ? 'true' : 'false') . ")");
+        // Only use push mode if articles is a non-empty array; otherwise fall back to pull
+        $has_pushed = !empty($pushed_articles) && is_array($pushed_articles);
+        $mode = $has_pushed ? 'push' : 'pull';
+        $article_count = $has_pushed ? count($pushed_articles) : 0;
+        $this->log_debug("Trigger sync requested from AutoSEO server (mode: {$mode}, auto_publish: " . ($auto_publish ? 'true' : 'false') . ", articles: {$article_count})");
 
         try {
-            // Sync articles from AutoSEO API
             $api = new AutoSEO_API();
-            $sync_result = $api->sync_articles(true); // Force resync to get all pending articles
+            $sync_result = $api->sync_articles(true, $has_pushed ? $pushed_articles : null);
 
             if (is_wp_error($sync_result)) {
-                $this->log_debug("Trigger sync failed - sync error: " . $sync_result->get_error_message());
+                $error_message = $sync_result->get_error_message();
+                $this->log_debug("Trigger sync failed - sync error: " . $error_message);
+                AutoSEO_Scheduler::store_sync_error($error_message);
                 return new WP_Error(
                     'sync_failed',
-                    $sync_result->get_error_message(),
+                    $error_message,
                     array('status' => 500)
                 );
             }
@@ -1999,6 +2045,7 @@ class AutoSEO_Plugin {
             // so no separate publish pass is needed here. A previous version ran a second
             // publish pass which caused duplicate WordPress posts via race conditions.
 
+            AutoSEO_Scheduler::clear_sync_error();
             $this->log_debug("Trigger sync completed - synced: {$synced_count}");
 
             $message = sprintf(
@@ -2024,6 +2071,138 @@ class AutoSEO_Plugin {
                 array('status' => 500)
             );
         }
+    }
+
+    /**
+     * REST API handler for pushing images directly to the WP media library.
+     *
+     * Receives a file upload with metadata, finds the corresponding WP post
+     * by AutoSEO article ID, and attaches the image as hero (featured) or infographic.
+     *
+     * @param WP_REST_Request $request
+     * @return WP_REST_Response|WP_Error
+     */
+    public function rest_push_image($request) {
+        $files = $request->get_file_params();
+        $params = $request->get_params();
+
+        $article_id = isset($params['article_id']) ? intval($params['article_id']) : 0;
+        $image_type = isset($params['image_type']) ? sanitize_text_field($params['image_type']) : '';
+        $title = isset($params['title']) ? sanitize_text_field($params['title']) : '';
+        $original_url = isset($params['original_url']) ? esc_url_raw($params['original_url']) : '';
+
+        if (empty($article_id) || empty($image_type) || empty($files['file'])) {
+            return new WP_Error('missing_params', 'article_id, image_type, and file are required', array('status' => 400));
+        }
+
+        if (!in_array($image_type, array('hero', 'infographic'), true)) {
+            return new WP_Error('invalid_image_type', 'image_type must be "hero" or "infographic"', array('status' => 400));
+        }
+
+        $this->log_debug(sprintf(
+            'Push image received: article_id=%d, type=%s, file_size=%s',
+            $article_id,
+            $image_type,
+            size_format($files['file']['size'] ?? 0)
+        ));
+
+        global $wpdb;
+        $post_id = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_autoseo_article_id' AND meta_value = %s LIMIT 1",
+            $article_id
+        ));
+
+        if (!$post_id) {
+            $this->log_debug(sprintf('Push image: no WP post found for article ID %d', $article_id));
+            return new WP_Error('post_not_found', 'No WordPress post found for article ID ' . $article_id, array('status' => 404));
+        }
+
+        $post = get_post($post_id);
+        if (!$post) {
+            return new WP_Error('post_not_found', 'WordPress post ' . $post_id . ' not found', array('status' => 404));
+        }
+
+        // For hero images, skip if the post already has a valid featured image with the same URL
+        if ($image_type === 'hero' && has_post_thumbnail($post_id)) {
+            $current_url = get_post_meta($post_id, '_autoseo_hero_image_url', true);
+            $thumbnail_id = get_post_thumbnail_id($post_id);
+            if ($current_url === $original_url && $thumbnail_id && wp_get_attachment_url($thumbnail_id)) {
+                $this->log_debug(sprintf('Push image: hero image already attached for post %d, skipping', $post_id));
+                return rest_ensure_response(array(
+                    'success' => true,
+                    'skipped' => true,
+                    'attachment_id' => intval($thumbnail_id),
+                    'post_id' => intval($post_id),
+                    'image_type' => $image_type,
+                ));
+            }
+        }
+
+        // For infographic images, skip if already attached with the same URL
+        if ($image_type === 'infographic') {
+            $current_url = get_post_meta($post_id, '_autoseo_infographic_image_url', true);
+            $current_id = get_post_meta($post_id, '_autoseo_infographic_image_id', true);
+            if ($current_url === $original_url && $current_id && wp_get_attachment_url($current_id)) {
+                $this->log_debug(sprintf('Push image: infographic already attached for post %d, skipping', $post_id));
+                return rest_ensure_response(array(
+                    'success' => true,
+                    'skipped' => true,
+                    'attachment_id' => intval($current_id),
+                    'post_id' => intval($post_id),
+                    'image_type' => $image_type,
+                ));
+            }
+        }
+
+        require_once(ABSPATH . 'wp-admin/includes/file.php');
+        require_once(ABSPATH . 'wp-admin/includes/media.php');
+        require_once(ABSPATH . 'wp-admin/includes/image.php');
+
+        $upload_overrides = array('test_form' => false);
+        $uploaded_file = wp_handle_upload($files['file'], $upload_overrides);
+
+        if (isset($uploaded_file['error'])) {
+            $this->log_debug('Push image upload failed: ' . $uploaded_file['error']);
+            return new WP_Error('upload_failed', $uploaded_file['error'], array('status' => 500));
+        }
+
+        $attachment_data = array(
+            'post_mime_type' => $uploaded_file['type'],
+            'post_title' => $title ?: sanitize_file_name(basename($uploaded_file['file'])),
+            'post_content' => '',
+            'post_status' => 'inherit',
+        );
+
+        $attachment_id = wp_insert_attachment($attachment_data, $uploaded_file['file'], $post_id);
+
+        if (is_wp_error($attachment_id)) {
+            $this->log_debug('Push image attachment creation failed: ' . $attachment_id->get_error_message());
+            return new WP_Error('attachment_failed', $attachment_id->get_error_message(), array('status' => 500));
+        }
+
+        $attach_data = wp_generate_attachment_metadata($attachment_id, $uploaded_file['file']);
+        wp_update_attachment_metadata($attachment_id, $attach_data);
+
+        if ($image_type === 'hero') {
+            set_post_thumbnail($post_id, $attachment_id);
+            if ($original_url) {
+                update_post_meta($post_id, '_autoseo_hero_image_url', $original_url);
+            }
+            $this->log_debug(sprintf('Push image: set hero image (attachment %d) for post %d', $attachment_id, $post_id));
+        } elseif ($image_type === 'infographic') {
+            update_post_meta($post_id, '_autoseo_infographic_image_id', $attachment_id);
+            if ($original_url) {
+                update_post_meta($post_id, '_autoseo_infographic_image_url', $original_url);
+            }
+            $this->log_debug(sprintf('Push image: set infographic (attachment %d) for post %d', $attachment_id, $post_id));
+        }
+
+        return rest_ensure_response(array(
+            'success' => true,
+            'attachment_id' => $attachment_id,
+            'post_id' => intval($post_id),
+            'image_type' => $image_type,
+        ));
     }
 
     /**

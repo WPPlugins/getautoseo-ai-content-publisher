@@ -31,6 +31,10 @@ class AutoSEO_Publisher {
         return self::$batched_webhooks;
     }
 
+    public static function add_to_batch($webhook_data) {
+        self::$batched_webhooks[] = $webhook_data;
+    }
+
     public static function end_batch() {
         $webhooks = self::$batched_webhooks;
         self::$batch_mode = false;
@@ -38,13 +42,18 @@ class AutoSEO_Publisher {
         return $webhooks;
     }
 
+    public function get_post_permalink($post_id) {
+        return $this->get_published_url($post_id);
+    }
+
     /**
      * Publish an article from the sync table to WordPress
      * 
      * @param int $article_table_id ID from wp_autoseo_articles table
+     * @param bool $skip_image_downloads When true, skips outbound image downloads (images pushed separately by server)
      * @return array|WP_Error
      */
-    public function publish_article($article_table_id) {
+    public function publish_article($article_table_id, $skip_image_downloads = false) {
         global $wpdb;
 
         $table_name = $wpdb->prefix . 'autoseo_articles';
@@ -70,7 +79,7 @@ class AutoSEO_Publisher {
             if ($article && $article->post_id) {
                 $existing_post = get_post($article->post_id);
                 if ($existing_post && $existing_post->post_status !== 'trash') {
-                    return $this->update_existing_article($article_table_id, $article, $existing_post);
+                    return $this->update_existing_article($article_table_id, $article, $existing_post, false, $skip_image_downloads);
                 }
             }
 
@@ -120,7 +129,7 @@ class AutoSEO_Publisher {
                         $article->post_id,
                         $existing_post->post_status
                     ));
-                    return $this->update_existing_article($article_table_id, $article, $existing_post);
+                    return $this->update_existing_article($article_table_id, $article, $existing_post, false, $skip_image_downloads);
                 }
             }
         }
@@ -166,7 +175,7 @@ class AutoSEO_Publisher {
                     $existing_post_by_meta->ID
                 ));
 
-                return $this->update_existing_article($article_table_id, $article, $existing_post_by_meta);
+                return $this->update_existing_article($article_table_id, $article, $existing_post_by_meta, false, $skip_image_downloads);
             }
         }
 
@@ -203,7 +212,7 @@ class AutoSEO_Publisher {
                 $existing_post_by_title->ID
             ));
 
-            return $this->update_existing_article($article_table_id, $article, $existing_post_by_title);
+            return $this->update_existing_article($article_table_id, $article, $existing_post_by_title, false, $skip_image_downloads);
         }
 
         // Get default settings
@@ -252,21 +261,25 @@ class AutoSEO_Publisher {
         }
 
         // Handle hero image (preferred for featured image)
+        // Skip downloads when images will be pushed separately by the server
         $featured_image_id = null;
         $hero_image_url = null;
-        if (!empty($article->hero_image_url)) {
-            $hero_image_url = $article->hero_image_url;
-            $featured_image_id = $this->download_and_attach_image(
-                $article->hero_image_url,
-                $article->title . ' - Hero Image'
-            );
-        } elseif (!empty($article->featured_image_url)) {
-            // Fallback to featured_image_url if no hero image
-            $hero_image_url = $article->featured_image_url;
-            $featured_image_id = $this->download_and_attach_image(
-                $article->featured_image_url,
-                $article->title . ' - Featured Image'
-            );
+        if (!$skip_image_downloads) {
+            if (!empty($article->hero_image_url)) {
+                $hero_image_url = $article->hero_image_url;
+                $featured_image_id = $this->download_and_attach_image(
+                    $article->hero_image_url,
+                    $article->title . ' - Hero Image'
+                );
+            } elseif (!empty($article->featured_image_url)) {
+                $hero_image_url = $article->featured_image_url;
+                $featured_image_id = $this->download_and_attach_image(
+                    $article->featured_image_url,
+                    $article->title . ' - Featured Image'
+                );
+            }
+        } else {
+            $this->log_debug('Skipping hero image download - images will be pushed separately by server');
         }
 
         // Insert the post - pass true to return WP_Error on failure
@@ -286,14 +299,13 @@ class AutoSEO_Publisher {
         // Set featured image if we have one
         if ($featured_image_id) {
             set_post_thumbnail($post_id, $featured_image_id);
-            // Store the URL so we can detect changes in future syncs
             if ($hero_image_url) {
                 update_post_meta($post_id, '_autoseo_hero_image_url', $hero_image_url);
             }
         }
 
         // Handle infographic image (download and attach to post)
-        if (!empty($article->infographic_image_url)) {
+        if (!$skip_image_downloads && !empty($article->infographic_image_url)) {
             $infographic_image_id = $this->download_and_attach_image(
                 $article->infographic_image_url,
                 $article->title . ' - Infographic',
@@ -302,9 +314,10 @@ class AutoSEO_Publisher {
             
             if ($infographic_image_id) {
                 update_post_meta($post_id, '_autoseo_infographic_image_id', $infographic_image_id);
-                // Store the URL so we can detect changes in future syncs
                 update_post_meta($post_id, '_autoseo_infographic_image_url', $article->infographic_image_url);
             }
+        } elseif ($skip_image_downloads && !empty($article->infographic_image_url)) {
+            $this->log_debug('Skipping infographic image download - images will be pushed separately by server');
         }
 
         // Store infographic HTML as post meta
@@ -443,9 +456,10 @@ class AutoSEO_Publisher {
      * @param object $article Article data from sync table
      * @param WP_Post $existing_post Existing WordPress post
      * @param bool $skip_webhook Skip sending the article_published webhook (used during bulk sync to avoid timeouts)
+     * @param bool $skip_image_downloads When true, skips outbound image downloads (images pushed separately by server)
      * @return array|WP_Error
      */
-    public function update_existing_article($article_table_id, $article, $existing_post, $skip_webhook = false) {
+    public function update_existing_article($article_table_id, $article, $existing_post, $skip_webhook = false, $skip_image_downloads = false) {
         global $wpdb;
 
         $table_name = $wpdb->prefix . 'autoseo_articles';
@@ -534,79 +548,83 @@ class AutoSEO_Publisher {
         ));
 
         // Handle hero/featured image - ONLY download if URL has ACTUALLY changed
-        $current_hero_url = get_post_meta($existing_post->ID, '_autoseo_hero_image_url', true);
-        $new_hero_url = !empty($article->hero_image_url) ? $article->hero_image_url : $article->featured_image_url;
-        $has_featured_image = has_post_thumbnail($existing_post->ID);
-        
-        // Validate that the featured image attachment actually exists (file not deleted)
-        if ($has_featured_image) {
-            $thumbnail_id = get_post_thumbnail_id($existing_post->ID);
-            if ($thumbnail_id && !wp_get_attachment_url($thumbnail_id)) {
-                $has_featured_image = false;
-                delete_post_meta($existing_post->ID, '_thumbnail_id');
-                delete_post_meta($existing_post->ID, '_autoseo_hero_image_url');
-                $current_hero_url = '';
-                $this->log_debug(sprintf(
-                    'Hero image attachment %d for post %d is missing/deleted - will re-download',
-                    $thumbnail_id,
-                    $existing_post->ID
-                ));
-            }
-        }
-        
-        // Determine if we should download the hero image
-        // IMPORTANT: For posts created before v1.3.5, the meta won't exist
-        // In that case, if thumbnail already exists, DON'T download - just store the URL
-        $should_download_hero = false;
-        
-        if (!empty($new_hero_url)) {
-            if (!$has_featured_image) {
-                // No featured image exists - need to download
-                $should_download_hero = true;
-                $this->log_debug(sprintf(
-                    'Hero image download needed for post %d - no featured image exists',
-                    $existing_post->ID
-                ));
-            } elseif (!empty($current_hero_url) && $new_hero_url !== $current_hero_url) {
-                // URL has changed from a KNOWN previous value - re-download
-                $should_download_hero = true;
-                $this->log_debug(sprintf(
-                    'Hero image download needed for post %d - URL changed from "%s" to "%s"',
-                    $existing_post->ID,
-                    $current_hero_url,
-                    $new_hero_url
-                ));
-            } elseif (empty($current_hero_url) && $has_featured_image) {
-                // Featured image exists but meta doesn't (pre-v1.3.5 post)
-                // DON'T download, just store the URL so we can track future changes
-                update_post_meta($existing_post->ID, '_autoseo_hero_image_url', $new_hero_url);
-                $this->log_debug(sprintf(
-                    'Skipping hero image download for post %d - thumbnail exists (pre-v1.3.5 post), storing URL for future tracking',
-                    $existing_post->ID
-                ));
-            } else {
-                $this->log_debug(sprintf(
-                    'Skipping hero image download for post %d - URL unchanged ("%s")',
-                    $existing_post->ID,
-                    $new_hero_url
-                ));
-            }
-        }
-        
-        if ($should_download_hero) {
-            $featured_image_id = $this->download_and_attach_image(
-                $new_hero_url,
-                $article->title . ' - Hero Image'
-            );
+        // When $skip_image_downloads is true, images are pushed separately by the server
+        if (!$skip_image_downloads) {
+            $current_hero_url = get_post_meta($existing_post->ID, '_autoseo_hero_image_url', true);
+            $new_hero_url = !empty($article->hero_image_url) ? $article->hero_image_url : $article->featured_image_url;
+            $has_featured_image = has_post_thumbnail($existing_post->ID);
             
-            if ($featured_image_id) {
-                set_post_thumbnail($existing_post->ID, $featured_image_id);
-                // Store the URL so we can detect changes in future syncs
-                update_post_meta($existing_post->ID, '_autoseo_hero_image_url', $new_hero_url);
+            // Validate that the featured image attachment actually exists (file not deleted)
+            if ($has_featured_image) {
+                $thumbnail_id = get_post_thumbnail_id($existing_post->ID);
+                if ($thumbnail_id && !wp_get_attachment_url($thumbnail_id)) {
+                    $has_featured_image = false;
+                    delete_post_meta($existing_post->ID, '_thumbnail_id');
+                    delete_post_meta($existing_post->ID, '_autoseo_hero_image_url');
+                    $current_hero_url = '';
+                    $this->log_debug(sprintf(
+                        'Hero image attachment %d for post %d is missing/deleted - will re-download',
+                        $thumbnail_id,
+                        $existing_post->ID
+                    ));
+                }
             }
+            
+            // Determine if we should download the hero image
+            // IMPORTANT: For posts created before v1.3.5, the meta won't exist
+            // In that case, if thumbnail already exists, DON'T download - just store the URL
+            $should_download_hero = false;
+            
+            if (!empty($new_hero_url)) {
+                if (!$has_featured_image) {
+                    $should_download_hero = true;
+                    $this->log_debug(sprintf(
+                        'Hero image download needed for post %d - no featured image exists',
+                        $existing_post->ID
+                    ));
+                } elseif (!empty($current_hero_url) && $new_hero_url !== $current_hero_url) {
+                    $should_download_hero = true;
+                    $this->log_debug(sprintf(
+                        'Hero image download needed for post %d - URL changed from "%s" to "%s"',
+                        $existing_post->ID,
+                        $current_hero_url,
+                        $new_hero_url
+                    ));
+                } elseif (empty($current_hero_url) && $has_featured_image) {
+                    update_post_meta($existing_post->ID, '_autoseo_hero_image_url', $new_hero_url);
+                    $this->log_debug(sprintf(
+                        'Skipping hero image download for post %d - thumbnail exists (pre-v1.3.5 post), storing URL for future tracking',
+                        $existing_post->ID
+                    ));
+                } else {
+                    $this->log_debug(sprintf(
+                        'Skipping hero image download for post %d - URL unchanged ("%s")',
+                        $existing_post->ID,
+                        $new_hero_url
+                    ));
+                }
+            }
+            
+            if ($should_download_hero) {
+                $featured_image_id = $this->download_and_attach_image(
+                    $new_hero_url,
+                    $article->title . ' - Hero Image'
+                );
+                
+                if ($featured_image_id) {
+                    set_post_thumbnail($existing_post->ID, $featured_image_id);
+                    update_post_meta($existing_post->ID, '_autoseo_hero_image_url', $new_hero_url);
+                }
+            }
+        } else {
+            $this->log_debug(sprintf(
+                'Skipping hero image download for post %d - images will be pushed separately by server',
+                $existing_post->ID
+            ));
         }
 
         // Handle infographic image - ONLY download if URL has ACTUALLY changed
+        if (!$skip_image_downloads) {
         $current_infographic_url = get_post_meta($existing_post->ID, '_autoseo_infographic_image_url', true);
         $current_infographic_id = get_post_meta($existing_post->ID, '_autoseo_infographic_image_id', true);
         
@@ -668,6 +686,12 @@ class AutoSEO_Publisher {
                 update_post_meta($existing_post->ID, '_autoseo_infographic_image_id', $infographic_image_id);
                 update_post_meta($existing_post->ID, '_autoseo_infographic_image_url', $article->infographic_image_url);
             }
+        }
+        } else {
+            $this->log_debug(sprintf(
+                'Skipping infographic image download for post %d - images will be pushed separately by server',
+                $existing_post->ID
+            ));
         }
 
         // Update infographic HTML

@@ -78,12 +78,13 @@ class AutoSEO_API {
      * Sync articles from AutoSEO API
      * 
      * @param bool $force_resync Force resync all articles (ignores last sync timestamp)
+     * @param array|null $pushed_articles Articles pushed directly from the server (bypasses API call)
      * @return array|WP_Error
      */
-    public function sync_articles($force_resync = false) {
+    public function sync_articles($force_resync = false, $pushed_articles = null) {
         global $wpdb;
 
-        if (empty($this->api_key)) {
+        if (empty($this->api_key) && $pushed_articles === null) {
             return new WP_Error('no_api_key', __('API key is not configured', 'getautoseo-ai-content-publisher'));
         }
 
@@ -120,7 +121,7 @@ class AutoSEO_API {
         }
 
         try {
-            return $this->do_sync_articles($force_resync);
+            return $this->do_sync_articles($force_resync, $pushed_articles);
         } finally {
             // Release lock
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -132,49 +133,57 @@ class AutoSEO_API {
      * Internal sync implementation (called after lock is acquired)
      *
      * @param bool $force_resync Force resync all articles
+     * @param array|null $pushed_articles Articles pushed directly from the server (bypasses API call)
      * @return array|WP_Error
      */
-    private function do_sync_articles($force_resync = false) {
+    private function do_sync_articles($force_resync = false, $pushed_articles = null) {
         global $wpdb;
 
-        // Get last sync time (unless forcing resync)
-        $last_sync = $force_resync ? null : get_option('autoseo_last_sync_time');
-        
-        // Build API URL with optional since parameter
-        $url = $this->api_base_url . '/articles/sync';
-        if ($last_sync) {
-            $url .= '?since=' . urlencode($last_sync);
+        // In push mode, the server pushes images separately after articles are processed.
+        // Skip outbound image downloads to avoid timeouts on servers with restricted connectivity.
+        $is_push_mode = ($pushed_articles !== null && is_array($pushed_articles));
+
+        if ($is_push_mode) {
+            $this->log_debug(sprintf('Processing %d pushed articles from server (no API call needed, images will be pushed separately)', count($pushed_articles)));
+            $articles = $pushed_articles;
+        } else {
+            // Standard pull: fetch articles from the AutoSEO API
+            $last_sync = $force_resync ? null : get_option('autoseo_last_sync_time');
+            
+            $url = $this->api_base_url . '/articles/sync';
+            if ($last_sync) {
+                $url .= '?since=' . urlencode($last_sync);
+            }
+
+            $response = wp_remote_get($url, array(
+                'headers' => array(
+                    'Authorization' => 'Bearer ' . $this->api_key,
+                    'Content-Type' => 'application/json',
+                    'X-AutoSEO-Plugin-Version' => AUTOSEO_VERSION,
+                    'X-WordPress-Site-URL' => site_url(),
+                ),
+                'timeout' => 30,
+            ));
+
+            if (is_wp_error($response)) {
+                return $response;
+            }
+
+            $status_code = wp_remote_retrieve_response_code($response);
+            $body = wp_remote_retrieve_body($response);
+            $data = json_decode($body, true);
+
+            if ($status_code !== 200) {
+                $error_message = isset($data['message']) ? $data['message'] : __('API request failed', 'getautoseo-ai-content-publisher');
+                return new WP_Error('api_error', $error_message, array('status' => $status_code));
+            }
+
+            if (!isset($data['articles']) || !is_array($data['articles'])) {
+                return new WP_Error('invalid_response', __('Invalid API response format', 'getautoseo-ai-content-publisher'));
+            }
+
+            $articles = $data['articles'];
         }
-
-        // Make API request
-        $response = wp_remote_get($url, array(
-            'headers' => array(
-                'Authorization' => 'Bearer ' . $this->api_key,
-                'Content-Type' => 'application/json',
-                'X-AutoSEO-Plugin-Version' => AUTOSEO_VERSION,
-                'X-WordPress-Site-URL' => site_url(), // The actual WordPress installation URL
-            ),
-            'timeout' => 30,
-        ));
-
-        if (is_wp_error($response)) {
-            return $response;
-        }
-
-        $status_code = wp_remote_retrieve_response_code($response);
-        $body = wp_remote_retrieve_body($response);
-        $data = json_decode($body, true);
-
-        if ($status_code !== 200) {
-            $error_message = isset($data['message']) ? $data['message'] : __('API request failed', 'getautoseo-ai-content-publisher');
-            return new WP_Error('api_error', $error_message, array('status' => $status_code));
-        }
-
-        if (!isset($data['articles']) || !is_array($data['articles'])) {
-            return new WP_Error('invalid_response', __('Invalid API response format', 'getautoseo-ai-content-publisher'));
-        }
-
-        $articles = $data['articles'];
         $table_name = $wpdb->prefix . 'autoseo_articles';
         $synced_count = 0;
         $errors = array();
@@ -400,49 +409,75 @@ class AutoSEO_API {
                             $synced_count++;
                             continue;
                         } else {
+                            // If the API reports it never received our published URL,
+                            // re-send the webhook so published_url gets set
+                            $needs_url_confirmation = !empty($article['needs_url_confirmation']);
+
                             // Post is alive -- skip update if article content hasn't changed.
                             // API updated_at is UTC ISO 8601; synced_at is WordPress local time, so convert to UTC for comparison.
                             $api_updated_at = !empty($article['updated_at']) ? strtotime($article['updated_at']) : 0;
                             $synced_at_utc = !empty($existing->synced_at) ? strtotime(get_gmt_from_date($existing->synced_at)) : 0;
 
                             if ($api_updated_at > 0 && $synced_at_utc > 0 && $api_updated_at <= $synced_at_utc) {
-                                $this->log_debug(sprintf(
-                                    'Skipping unchanged article "%s" (API updated_at: %s, synced_at: %s UTC)',
-                                    $article['title'],
-                                    $article['updated_at'] ?? 'unknown',
-                                    gmdate('Y-m-d H:i:s', $synced_at_utc)
-                                ));
+                                if ($needs_url_confirmation) {
+                                    $publisher = new AutoSEO_Publisher();
+                                    $published_url = $publisher->get_post_permalink($wp_post->ID);
+                                    $webhook_data = array(
+                                        'article_id' => $article['id'],
+                                        'wordpress_post_id' => $wp_post->ID,
+                                        'published_url' => $published_url,
+                                    );
+                                    if (AutoSEO_Publisher::is_batching()) {
+                                        AutoSEO_Publisher::add_to_batch($webhook_data);
+                                    } else {
+                                        $this->send_webhook('article_published', $webhook_data);
+                                    }
+                                    $this->log_debug(sprintf(
+                                        'Re-sending URL confirmation webhook for article "%s" (URL: %s)',
+                                        $article['title'],
+                                        $published_url
+                                    ));
+                                } else {
+                                    $this->log_debug(sprintf(
+                                        'Skipping unchanged article "%s" (API updated_at: %s, synced_at: %s UTC)',
+                                        $article['title'],
+                                        $article['updated_at'] ?? 'unknown',
+                                        gmdate('Y-m-d H:i:s', $synced_at_utc)
+                                    ));
+                                }
                                 $synced_count++;
                                 continue;
                             }
 
+                            $skip_webhook = !$needs_url_confirmation;
                             $publisher = new AutoSEO_Publisher();
                             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
                             $refreshed_article = $wpdb->get_row($wpdb->prepare(
                                 "SELECT * FROM {$table_name} WHERE id = %d",
                                 $existing->id
                             ));
-                            $update_result = $publisher->update_existing_article($existing->id, $refreshed_article, $wp_post, true);
+                            $update_result = $publisher->update_existing_article($existing->id, $refreshed_article, $wp_post, $skip_webhook, $is_push_mode);
                             if (!is_wp_error($update_result)) {
-                                // Verify all expected assets were actually downloaded.
-                                // If an image download failed silently, preserve old synced_at
-                                // so the article is retried on the next sync.
+                                // In push mode, images are pushed separately by the server
+                                // after the trigger-sync response, so skip asset checks.
                                 $assets_complete = true;
-                                if (!empty($article['infographic_image_url']) && !get_post_meta($wp_post->ID, '_autoseo_infographic_image_id', true)) {
-                                    $assets_complete = false;
-                                    $this->log_debug(sprintf(
-                                        'Infographic download incomplete for post %d ("%s") - will retry on next sync',
-                                        $wp_post->ID,
-                                        $article['title']
-                                    ));
-                                }
-                                if (!empty($article['hero_image_url']) && !has_post_thumbnail($wp_post->ID)) {
-                                    $assets_complete = false;
-                                    $this->log_debug(sprintf(
-                                        'Hero image download incomplete for post %d ("%s") - will retry on next sync',
-                                        $wp_post->ID,
-                                        $article['title']
-                                    ));
+                                if (!$is_push_mode) {
+                                    if (!empty($article['infographic_image_url']) && !get_post_meta($wp_post->ID, '_autoseo_infographic_image_id', true)) {
+                                        $assets_complete = false;
+                                        $this->log_debug(sprintf(
+                                            'Infographic download incomplete for post %d ("%s") - will retry on next sync',
+                                            $wp_post->ID,
+                                            $article['title']
+                                        ));
+                                    }
+                                    if (!empty($article['hero_image_url']) && !has_post_thumbnail($wp_post->ID)) {
+                                        $assets_complete = false;
+                                        $this->log_debug(sprintf(
+                                            'Hero image download incomplete for post %d ("%s") - will retry on next sync',
+                                            $wp_post->ID,
+                                            $article['title']
+                                        ));
+                                    }
                                 }
 
                                 if ($assets_complete) {
@@ -496,7 +531,7 @@ class AutoSEO_API {
                     $article_table_id = $existing ? $existing->id : $wpdb->insert_id;
                     
                     $publisher = new AutoSEO_Publisher();
-                    $publish_result = $publisher->publish_article($article_table_id);
+                    $publish_result = $publisher->publish_article($article_table_id, $is_push_mode);
                     
                     if (!is_wp_error($publish_result)) {
                         $synced_count++;
