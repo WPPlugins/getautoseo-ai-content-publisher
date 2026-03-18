@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.51
+ * Version: 1.3.52
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.51');
+define('AUTOSEO_VERSION', '1.3.52');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -117,6 +117,10 @@ class AutoSEO_Plugin {
         add_action('admin_footer', array($this, 'add_autoseo_content_readonly_script'));
         add_filter('post_row_actions', array($this, 'modify_autoseo_article_row_actions'), 10, 2);
         add_filter('use_block_editor_for_post', array($this, 'disable_gutenberg_for_autoseo_articles'), 10, 2);
+
+        // Prevent trashing/deleting AutoSEO articles from WP admin (WP 5.5+ short-circuit filters)
+        add_filter('pre_trash_post', array($this, 'prevent_autoseo_article_trashing'), 10, 3);
+        add_filter('pre_delete_post', array($this, 'prevent_autoseo_article_deleting'), 10, 3);
 
         // Inject infographic image into post content
         add_filter('the_content', array($this, 'inject_infographic_image_into_content'), 10);
@@ -2410,6 +2414,9 @@ class AutoSEO_Plugin {
 
             // Add overlay label to the content editor area
             $('#postdivrich, #post-body-content').find('#wp-content-wrap').css('position', 'relative');
+
+            // Hide the "Move to Trash" link in the editor
+            $('#delete-action').hide();
         });
         </script>
         <style>
@@ -2489,6 +2496,9 @@ class AutoSEO_Plugin {
         if ($this->is_autoseo_article($post->ID)) {
             // Remove inline/quick edit (content is managed by AutoSEO)
             unset($actions['inline hide-if-no-js']);
+
+            // Remove Trash link to prevent accidental deletion of managed articles
+            unset($actions['trash']);
             
             // Keep the Edit link so users can access meta boxes (Rank Math, Yoast, categories, etc.)
             // Add note that it's managed by AutoSEO
@@ -2499,6 +2509,51 @@ class AutoSEO_Plugin {
         }
         
         return $actions;
+    }
+
+    /**
+     * Prevent trashing AutoSEO articles via wp_trash_post().
+     * Returns false to short-circuit the trash (WP 5.5+).
+     * Allow programmatic trashing from our own sync code (which runs during REST/cron).
+     *
+     * @param bool|null $trash   Null to proceed, non-null to short-circuit.
+     * @param WP_Post   $post   Post being trashed.
+     * @param string    $status Previous post status.
+     * @return bool|null
+     */
+    public function prevent_autoseo_article_trashing($trash, $post, $status = '') {
+        if (!$post || $post->post_type !== 'post') {
+            return $trash;
+        }
+
+        if ($this->is_autoseo_article($post->ID)) {
+            $this->log_debug(sprintf('Blocked attempt to trash AutoSEO article (post ID: %d)', $post->ID));
+            return false;
+        }
+
+        return $trash;
+    }
+
+    /**
+     * Prevent permanent deletion of AutoSEO articles via wp_delete_post().
+     * Returns false to short-circuit the delete (WP 5.5+).
+     *
+     * @param bool|null $delete       Null to proceed, non-null to short-circuit.
+     * @param WP_Post   $post         Post being deleted.
+     * @param bool      $force_delete Whether to bypass trash.
+     * @return bool|null
+     */
+    public function prevent_autoseo_article_deleting($delete, $post, $force_delete = false) {
+        if (!$post || $post->post_type !== 'post') {
+            return $delete;
+        }
+
+        if ($this->is_autoseo_article($post->ID)) {
+            $this->log_debug(sprintf('Blocked attempt to delete AutoSEO article (post ID: %d)', $post->ID));
+            return false;
+        }
+
+        return $delete;
     }
 
     /**
