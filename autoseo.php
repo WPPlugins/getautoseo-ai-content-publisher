@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.52
+ * Version: 1.3.53
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.52');
+define('AUTOSEO_VERSION', '1.3.53');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -1726,12 +1726,13 @@ class AutoSEO_Plugin {
 
     /**
      * Permission callback for REST API
-     * Validates the API key from Authorization header
+     * Validates the API key and optional HMAC signature from request headers.
      */
     public function rest_api_permission_check($request) {
         $auth_header = $request->get_header('Authorization');
         
         if (empty($auth_header)) {
+            $this->log_auth_failure('missing_auth_header', $request);
             return new WP_Error(
                 'rest_forbidden',
                 __('Authorization header is required', 'getautoseo-ai-content-publisher'),
@@ -1739,13 +1740,13 @@ class AutoSEO_Plugin {
             );
         }
 
-        // Extract token from "Bearer <token>" format
         $token = '';
         if (preg_match('/^Bearer\s+(.+)$/i', $auth_header, $matches)) {
             $token = $matches[1];
         }
 
         if (empty($token)) {
+            $this->log_auth_failure('invalid_auth_format', $request);
             return new WP_Error(
                 'rest_forbidden',
                 __('Invalid Authorization header format', 'getautoseo-ai-content-publisher'),
@@ -1753,15 +1754,144 @@ class AutoSEO_Plugin {
             );
         }
 
-        // Validate against stored API key
         $stored_api_key = get_option('autoseo_api_key', '');
         
-        if (empty($stored_api_key) || $token !== $stored_api_key) {
+        if (empty($stored_api_key) || !hash_equals($stored_api_key, $token)) {
+            $this->log_auth_failure('invalid_api_key', $request);
             return new WP_Error(
                 'rest_forbidden',
                 __('Invalid API key', 'getautoseo-ai-content-publisher'),
                 array('status' => 401)
             );
+        }
+
+        // Verify HMAC signature if present (defense-in-depth)
+        $signature = $request->get_header('X-AutoSEO-Signature');
+        if ($signature) {
+            $content_type = $request->get_header('Content-Type') ?? '';
+            if (stripos($content_type, 'multipart/form-data') !== false) {
+                $params = $request->get_params();
+                unset($params['file']);
+                ksort($params);
+                $signing_payload = json_encode($params, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            } else {
+                $signing_payload = $request->get_body();
+            }
+
+            $expected = hash_hmac('sha256', $signing_payload, $stored_api_key);
+            if (!hash_equals($expected, $signature)) {
+                $this->log_auth_failure('invalid_hmac_signature', $request);
+                return new WP_Error(
+                    'rest_forbidden',
+                    __('Invalid request signature', 'getautoseo-ai-content-publisher'),
+                    array('status' => 401)
+                );
+            }
+        }
+
+        // Rate limiting per endpoint
+        $rate_limit_result = $this->check_rest_rate_limit($request);
+        if (is_wp_error($rate_limit_result)) {
+            return $rate_limit_result;
+        }
+
+        return true;
+    }
+
+    /**
+     * Log failed authentication attempts for security monitoring.
+     */
+    private function log_auth_failure($reason, $request) {
+        $ip = $this->get_client_ip();
+        $endpoint = $request->get_route();
+        $user_agent = $request->get_header('User-Agent') ?? 'unknown';
+        $user_agent = preg_replace('/[\r\n\t]/', ' ', substr($user_agent, 0, 100));
+
+        error_log(sprintf(
+            '[AutoSEO Security] Auth failure: reason=%s, ip=%s, endpoint=%s, ua=%s',
+            $reason,
+            $ip,
+            $endpoint,
+            $user_agent
+        ));
+
+        $transient_key = 'autoseo_auth_fail_' . md5($ip);
+        $fail_count = (int) get_transient($transient_key);
+        set_transient($transient_key, $fail_count + 1, 3600);
+
+        if ($fail_count + 1 >= 10) {
+            error_log(sprintf(
+                '[AutoSEO Security] WARNING: %d failed auth attempts from IP %s in the last hour',
+                $fail_count + 1,
+                $ip
+            ));
+        }
+    }
+
+    /**
+     * Get the client IP address, respecting common proxy headers.
+     */
+    private function get_client_ip() {
+        $headers = array('HTTP_CF_CONNECTING_IP', 'HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP', 'REMOTE_ADDR');
+        foreach ($headers as $header) {
+            if (!empty($_SERVER[$header])) {
+                $ip = $_SERVER[$header];
+                if (strpos($ip, ',') !== false) {
+                    $ip = trim(explode(',', $ip)[0]);
+                }
+                if (filter_var($ip, FILTER_VALIDATE_IP)) {
+                    return $ip;
+                }
+            }
+        }
+        return 'unknown';
+    }
+
+    /**
+     * Check rate limits for REST API endpoints using transients.
+     * Returns true if within limits, WP_Error if exceeded.
+     */
+    private function check_rest_rate_limit($request) {
+        $route = $request->get_route();
+
+        $limits = array(
+            '/autoseo/v1/trigger-sync'    => array('max' => 10, 'window' => 60),
+            '/autoseo/v1/force-republish' => array('max' => 10, 'window' => 60),
+            '/autoseo/v1/push-image'      => array('max' => 60, 'window' => 60),
+        );
+
+        if (!isset($limits[$route])) {
+            return true;
+        }
+
+        $limit = $limits[$route];
+        $ip = $this->get_client_ip();
+        $key = 'autoseo_rl_' . md5($route . '_' . $ip);
+
+        $data = get_transient($key);
+        if ($data === false) {
+            set_transient($key, array('count' => 1, 'started' => time()), $limit['window']);
+            return true;
+        }
+
+        if ($data['count'] >= $limit['max']) {
+            $this->log_auth_failure('rate_limit_exceeded', $request);
+            return new WP_Error(
+                'rate_limit_exceeded',
+                sprintf(
+                    /* translators: %1$d: maximum number of requests allowed, %2$d: time window in seconds */
+                    __('Rate limit exceeded. Max %1$d requests per %2$d seconds.', 'getautoseo-ai-content-publisher'),
+                    $limit['max'],
+                    $limit['window']
+                ),
+                array('status' => 429)
+            );
+        }
+
+        $data['count']++;
+        $remaining = $limit['window'] - (time() - $data['started']);
+        if ($remaining > 0) {
+            set_transient($key, $data, $remaining);
         }
 
         return true;
@@ -2055,10 +2185,20 @@ class AutoSEO_Plugin {
         $auto_publish = $request->get_param('auto_publish');
         $pushed_articles = $request->get_param('articles');
         
-        // Only use push mode if articles is a non-empty array; otherwise fall back to pull
         $has_pushed = !empty($pushed_articles) && is_array($pushed_articles);
         $mode = $has_pushed ? 'push' : 'pull';
         $article_count = $has_pushed ? count($pushed_articles) : 0;
+
+        $max_articles_per_sync = 50;
+        if ($has_pushed && $article_count > $max_articles_per_sync) {
+            $this->log_debug("Trigger sync rejected - too many articles: {$article_count} (max {$max_articles_per_sync})");
+            return new WP_Error(
+                'payload_too_large',
+                sprintf('Maximum %d articles per sync request', $max_articles_per_sync),
+                array('status' => 413)
+            );
+        }
+
         $this->log_debug("Trigger sync requested from AutoSEO server (mode: {$mode}, auto_publish: " . ($auto_publish ? 'true' : 'false') . ", articles: {$article_count})");
 
         try {
@@ -2137,11 +2277,18 @@ class AutoSEO_Plugin {
             return new WP_Error('invalid_image_type', 'image_type must be "hero" or "infographic"', array('status' => 400));
         }
 
+        $max_file_size = 10 * 1024 * 1024; // 10 MB
+        $file_size = $files['file']['size'] ?? 0;
+        if ($file_size > $max_file_size) {
+            $this->log_debug(sprintf('Push image rejected - file too large: %s (max %s)', size_format($file_size), size_format($max_file_size)));
+            return new WP_Error('file_too_large', sprintf('File size %s exceeds maximum of %s', size_format($file_size), size_format($max_file_size)), array('status' => 413));
+        }
+
         $this->log_debug(sprintf(
             'Push image received: article_id=%d, type=%s, file_size=%s',
             $article_id,
             $image_type,
-            size_format($files['file']['size'] ?? 0)
+            size_format($file_size)
         ));
 
         global $wpdb;
@@ -2692,7 +2839,7 @@ class AutoSEO_Plugin {
             function ($matches) {
                 $attributes = $matches[1];
                 $headingHtml = $matches[2];
-                $headingText = html_entity_decode(strip_tags($headingHtml), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                $headingText = html_entity_decode(wp_strip_all_tags($headingHtml), ENT_QUOTES | ENT_HTML5, 'UTF-8');
                 $slug = $this->generate_heading_slug($headingText);
 
                 if (trim($attributes) === '') {

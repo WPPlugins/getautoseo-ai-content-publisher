@@ -680,13 +680,17 @@ class AutoSEO_API {
             'wordpress_site_url' => site_url(),
         );
 
+        $json_body = wp_json_encode($payload);
+        $signature = hash_hmac('sha256', $json_body, $this->api_key);
+
         $response = wp_remote_post($url, array(
             'headers' => array(
                 'Authorization' => 'Bearer ' . $this->api_key,
                 'Content-Type' => 'application/json',
                 'X-AutoSEO-Plugin-Version' => AUTOSEO_VERSION,
+                'X-AutoSEO-Signature' => $signature,
             ),
-            'body' => wp_json_encode($payload),
+            'body' => $json_body,
             'timeout' => 15,
         ));
 
