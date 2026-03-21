@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.53
+ * Version: 1.3.54
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.53');
+define('AUTOSEO_VERSION', '1.3.54');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -1074,6 +1074,7 @@ class AutoSEO_Plugin {
             wordpress_tags varchar(500) DEFAULT NULL,
             featured_image_url text,
             hero_image_url text,
+            hero_image_alt text,
             infographic_html longtext,
             status varchar(20) DEFAULT 'pending',
             synced_at datetime DEFAULT CURRENT_TIMESTAMP,
@@ -1107,6 +1108,9 @@ class AutoSEO_Plugin {
         
         // Add faq_schema column for FAQ structured data
         $this->add_faq_schema_column();
+        
+        // Add hero_image_alt column for image alt text
+        $this->add_hero_image_alt_column();
 
         // Settings table for plugin-specific settings
         $settings_table = $wpdb->prefix . 'autoseo_settings';
@@ -1386,6 +1390,35 @@ class AutoSEO_Plugin {
             } else {
                 // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
                 error_log('[AutoSEO] Added faq_schema column for FAQ structured data');
+            }
+        }
+    }
+
+    /**
+     * Add hero_image_alt column for image alt text
+     */
+    private function add_hero_image_alt_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'hero_image_alt'
+        ));
+
+        if (empty($column_exists)) {
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $result = $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN hero_image_alt TEXT DEFAULT NULL AFTER hero_image_url"
+            );
+            if ($result === false) {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Failed to add hero_image_alt column: ' . $wpdb->last_error);
+            } else {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Added hero_image_alt column for image alt text');
             }
         }
     }
@@ -2368,6 +2401,12 @@ class AutoSEO_Plugin {
         $attach_data = wp_generate_attachment_metadata($attachment_id, $uploaded_file['file']);
         wp_update_attachment_metadata($attachment_id, $attach_data);
 
+        // Set alt text on the attachment using post title
+        $alt_text = $post ? $post->post_title : '';
+        if (!empty($alt_text)) {
+            update_post_meta($attachment_id, '_wp_attachment_image_alt', sanitize_text_field($alt_text));
+        }
+
         if ($image_type === 'hero') {
             set_post_thumbnail($post_id, $attachment_id);
             if ($original_url) {
@@ -2764,7 +2803,7 @@ class AutoSEO_Plugin {
      * This filter ensures the wrapper is always present and removes stray closing divs.
      */
     public function fix_key_takeaways_structure($content) {
-        if (!is_singular('post')) {
+        if (!is_singular('post') || !in_the_loop() || !is_main_query()) {
             return $content;
         }
 
@@ -2825,7 +2864,7 @@ class AutoSEO_Plugin {
      * This filter re-adds them at render time so TOC anchor links work.
      */
     public function add_heading_anchor_ids($content) {
-        if (!is_singular('post')) {
+        if (!is_singular('post') || !in_the_loop() || !is_main_query()) {
             return $content;
         }
 
@@ -2874,12 +2913,21 @@ class AutoSEO_Plugin {
      * Inserts the infographic image before the middle H2 heading (matching Laravel placement)
      */
     public function inject_infographic_image_into_content($content) {
-        // Only run on single post pages
-        if (!is_singular('post')) {
+        // Only run on single post pages, inside the main loop
+        // The in_the_loop() check prevents themes (e.g. Avada) from triggering
+        // this filter in nav menus, related posts, footers, etc.
+        if (!is_singular('post') || !in_the_loop() || !is_main_query()) {
             return $content;
         }
 
+        // Prevent multiple injections on the same page load
+        static $already_injected = array();
+
         global $post;
+
+        if (isset($already_injected[$post->ID])) {
+            return $content;
+        }
         
         // Check if this is an AutoSEO article
         if (!$this->is_autoseo_article($post->ID)) {
@@ -2893,10 +2941,16 @@ class AutoSEO_Plugin {
             return $content;
         }
 
+        // Get the alt text from the attachment meta, fall back to post title
+        $infographic_alt = get_post_meta($infographic_image_id, '_wp_attachment_image_alt', true);
+        if (empty($infographic_alt)) {
+            $infographic_alt = get_the_title($post->ID);
+        }
+
         // Get the full image HTML
         $infographic_html = wp_get_attachment_image($infographic_image_id, 'full', false, array(
             'class' => 'autoseo-infographic-image',
-            'alt' => get_the_title($post->ID) . ' - Infographic'
+            'alt' => $infographic_alt
         ));
 
         if (!$infographic_html) {
@@ -2930,6 +2984,8 @@ class AutoSEO_Plugin {
         $content = substr($content, 0, $insert_position) . 
                    $infographic_container . 
                    substr($content, $insert_position);
+
+        $already_injected[$post->ID] = true;
 
         return $content;
     }

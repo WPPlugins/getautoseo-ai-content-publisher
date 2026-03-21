@@ -312,12 +312,13 @@ class AutoSEO_API {
                                     'wordpress_tags' => $article['wordpress_tags'] ?? null,
                                     'featured_image_url' => $article['featured_image_url'] ?? null,
                                     'hero_image_url' => $article['hero_image_url'] ?? null,
+                                    'hero_image_alt' => $this->sanitize_for_db($article['hero_image_alt'] ?? null),
                                     'infographic_html' => $this->sanitize_for_db($article['infographic_html'] ?? null),
                                     'infographic_image_url' => $article['infographic_image_url'] ?? null,
                                     'status' => 'linked',
                                     'synced_at' => current_time('mysql'),
                                 ),
-                                array('%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                                array('%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
                             );
                         }
                         
@@ -368,6 +369,7 @@ class AutoSEO_API {
                     'wordpress_tags' => $article['wordpress_tags'] ?? null,
                     'featured_image_url' => $article['featured_image_url'] ?? null,
                     'hero_image_url' => $article['hero_image_url'] ?? null,
+                    'hero_image_alt' => $this->sanitize_for_db($article['hero_image_alt'] ?? null),
                     'infographic_html' => $this->sanitize_for_db($article['infographic_html'] ?? null),
                     'infographic_image_url' => $article['infographic_image_url'] ?? null,
                     'status' => $is_already_published ? 'published' : 'pending',

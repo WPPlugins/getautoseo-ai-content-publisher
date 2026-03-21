@@ -265,17 +265,22 @@ class AutoSEO_Publisher {
         $featured_image_id = null;
         $hero_image_url = null;
         if (!$skip_image_downloads) {
+            $hero_alt = !empty($article->hero_image_alt) ? $article->hero_image_alt : $article->title;
             if (!empty($article->hero_image_url)) {
                 $hero_image_url = $article->hero_image_url;
                 $featured_image_id = $this->download_and_attach_image(
                     $article->hero_image_url,
-                    $article->title . ' - Hero Image'
+                    $article->title . ' - Hero Image',
+                    null,
+                    $hero_alt
                 );
             } elseif (!empty($article->featured_image_url)) {
                 $hero_image_url = $article->featured_image_url;
                 $featured_image_id = $this->download_and_attach_image(
                     $article->featured_image_url,
-                    $article->title . ' - Featured Image'
+                    $article->title . ' - Featured Image',
+                    null,
+                    $hero_alt
                 );
             }
         } else {
@@ -309,7 +314,8 @@ class AutoSEO_Publisher {
             $infographic_image_id = $this->download_and_attach_image(
                 $article->infographic_image_url,
                 $article->title . ' - Infographic',
-                $post_id
+                $post_id,
+                $article->title
             );
             
             if ($infographic_image_id) {
@@ -400,7 +406,7 @@ class AutoSEO_Publisher {
      * @param int|null $post_id Post ID to attach to (optional)
      * @return int|false Attachment ID or false on failure
      */
-    private function download_and_attach_image($image_url, $title = '', $post_id = null) {
+    private function download_and_attach_image($image_url, $title = '', $post_id = null, $alt_text = '') {
         if (empty($image_url)) {
             return false;
         }
@@ -444,6 +450,11 @@ class AutoSEO_Publisher {
             wp_delete_file($file_array['tmp_name']);
             $this->log_debug('Failed to sideload image: ' . $attachment_id->get_error_message());
             return false;
+        }
+
+        // Set alt text on the attachment
+        if (!empty($alt_text)) {
+            update_post_meta($attachment_id, '_wp_attachment_image_alt', sanitize_text_field($alt_text));
         }
 
         return $attachment_id;
@@ -606,14 +617,27 @@ class AutoSEO_Publisher {
             }
             
             if ($should_download_hero) {
+                $hero_alt = !empty($article->hero_image_alt) ? $article->hero_image_alt : $article->title;
                 $featured_image_id = $this->download_and_attach_image(
                     $new_hero_url,
-                    $article->title . ' - Hero Image'
+                    $article->title . ' - Hero Image',
+                    null,
+                    $hero_alt
                 );
                 
                 if ($featured_image_id) {
                     set_post_thumbnail($existing_post->ID, $featured_image_id);
                     update_post_meta($existing_post->ID, '_autoseo_hero_image_url', $new_hero_url);
+                }
+            } else {
+                // Even when not re-downloading, update alt text on existing attachment
+                $hero_alt = !empty($article->hero_image_alt) ? $article->hero_image_alt : $article->title;
+                $thumbnail_id = get_post_thumbnail_id($existing_post->ID);
+                if ($thumbnail_id && !empty($hero_alt)) {
+                    $existing_alt = get_post_meta($thumbnail_id, '_wp_attachment_image_alt', true);
+                    if (empty($existing_alt)) {
+                        update_post_meta($thumbnail_id, '_wp_attachment_image_alt', sanitize_text_field($hero_alt));
+                    }
                 }
             }
         } else {
@@ -679,7 +703,8 @@ class AutoSEO_Publisher {
             $infographic_image_id = $this->download_and_attach_image(
                 $article->infographic_image_url,
                 $article->title . ' - Infographic',
-                $existing_post->ID
+                $existing_post->ID,
+                $article->title
             );
             
             if ($infographic_image_id) {
