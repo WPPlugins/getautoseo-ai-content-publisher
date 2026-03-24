@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.57
+ * Version: 1.3.58
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.57');
+define('AUTOSEO_VERSION', '1.3.58');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -2256,8 +2256,10 @@ class AutoSEO_Plugin {
     public function rest_trigger_sync($request) {
         $auto_publish = $request->get_param('auto_publish');
         $pushed_articles = $request->get_param('articles');
+        $deleted_article_ids = $request->get_param('deleted_article_ids');
         
         $has_pushed = !empty($pushed_articles) && is_array($pushed_articles);
+        $has_deletions = !empty($deleted_article_ids) && is_array($deleted_article_ids);
         $mode = $has_pushed ? 'push' : 'pull';
         $article_count = $has_pushed ? count($pushed_articles) : 0;
 
@@ -2271,11 +2273,15 @@ class AutoSEO_Plugin {
             );
         }
 
-        $this->log_debug("Trigger sync requested from AutoSEO server (mode: {$mode}, auto_publish: " . ($auto_publish ? 'true' : 'false') . ", articles: {$article_count})");
+        $this->log_debug("Trigger sync requested from AutoSEO server (mode: {$mode}, auto_publish: " . ($auto_publish ? 'true' : 'false') . ", articles: {$article_count} , deletions: " . ($has_deletions ? count($deleted_article_ids) : 0) . ")");
 
         try {
             $api = new AutoSEO_API();
-            $sync_result = $api->sync_articles(true, $has_pushed ? $pushed_articles : null);
+            $sync_result = $api->sync_articles(
+                true,
+                $has_pushed ? $pushed_articles : null,
+                $has_deletions ? $deleted_article_ids : null
+            );
 
             if (is_wp_error($sync_result)) {
                 $error_message = $sync_result->get_error_message();
@@ -2795,6 +2801,13 @@ class AutoSEO_Plugin {
      */
     public function prevent_autoseo_article_trashing($trash, $post, $status = '') {
         if (!$post || $post->post_type !== 'post') {
+            return $trash;
+        }
+
+        // Allow trashing when the AutoSEO sync explicitly requests it
+        // (article was deleted from the AutoSEO dashboard)
+        global $autoseo_allow_trash;
+        if (!empty($autoseo_allow_trash)) {
             return $trash;
         }
 

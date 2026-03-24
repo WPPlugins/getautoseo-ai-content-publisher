@@ -383,6 +383,14 @@ class AutoSEO_Publisher {
             $this->log_debug('Skipping infographic image download - images will be pushed separately by server');
         }
 
+        // Handle author box thumbnail — download once and replace URL in content
+        if (!$skip_image_downloads) {
+            $author_thumb_url = get_option('autoseo_author_box_remote_url', '');
+            if (!empty($author_thumb_url)) {
+                $this->handle_author_thumbnail($post_id, $author_thumb_url);
+            }
+        }
+
         // Store infographic HTML as post meta
         if (!empty($article->infographic_html)) {
             update_post_meta($post_id, '_autoseo_infographic_html', $article->infographic_html);
@@ -515,6 +523,65 @@ class AutoSEO_Publisher {
         }
 
         return $attachment_id;
+    }
+
+    /**
+     * Handle author box thumbnail: download once to WP media library,
+     * store in options, and replace the remote URL in post content with the local one.
+     * Only re-downloads if the source URL has changed.
+     */
+    private function handle_author_thumbnail($post_id, $remote_url) {
+        $stored_source_url = get_option('autoseo_author_thumbnail_source_url', '');
+        $stored_local_url = get_option('autoseo_author_thumbnail_local_url', '');
+        $stored_attachment_id = get_option('autoseo_author_thumbnail_attachment_id', 0);
+
+        $needs_download = false;
+
+        if (empty($stored_source_url) || $remote_url !== $stored_source_url) {
+            $needs_download = true;
+        } elseif (!empty($stored_attachment_id) && !wp_get_attachment_url($stored_attachment_id)) {
+            $needs_download = true;
+            $this->log_debug('Author thumbnail attachment missing — will re-download');
+        }
+
+        if ($needs_download) {
+            $attachment_id = $this->download_and_attach_image(
+                $remote_url,
+                'Author Thumbnail',
+                null,
+                'Author photo'
+            );
+
+            if ($attachment_id) {
+                $local_url = wp_get_attachment_url($attachment_id);
+                update_option('autoseo_author_thumbnail_source_url', $remote_url);
+                update_option('autoseo_author_thumbnail_local_url', $local_url);
+                update_option('autoseo_author_thumbnail_attachment_id', $attachment_id);
+                $stored_local_url = $local_url;
+                $this->log_debug(sprintf(
+                    'Author thumbnail downloaded (attachment %d) — replacing URL in content',
+                    $attachment_id
+                ));
+            } else {
+                $this->log_debug('Failed to download author thumbnail — keeping remote URL');
+                return;
+            }
+        }
+
+        if (!empty($stored_local_url) && $stored_local_url !== $remote_url) {
+            $post = get_post($post_id);
+            if ($post && strpos($post->post_content, $remote_url) !== false) {
+                $updated_content = str_replace($remote_url, $stored_local_url, $post->post_content);
+                wp_update_post(array(
+                    'ID' => $post_id,
+                    'post_content' => $updated_content,
+                ));
+                $this->log_debug(sprintf(
+                    'Replaced author thumbnail URL in post %d content',
+                    $post_id
+                ));
+            }
+        }
     }
 
     /**
@@ -774,6 +841,14 @@ class AutoSEO_Publisher {
                 'Skipping infographic image download for post %d - images will be pushed separately by server',
                 $existing_post->ID
             ));
+        }
+
+        // Handle author box thumbnail — download once and replace URL in content
+        if (!$skip_image_downloads) {
+            $author_thumb_url = get_option('autoseo_author_box_remote_url', '');
+            if (!empty($author_thumb_url)) {
+                $this->handle_author_thumbnail($existing_post->ID, $author_thumb_url);
+            }
         }
 
         // Update infographic HTML

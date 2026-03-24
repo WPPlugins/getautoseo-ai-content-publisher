@@ -81,7 +81,7 @@ class AutoSEO_API {
      * @param array|null $pushed_articles Articles pushed directly from the server (bypasses API call)
      * @return array|WP_Error
      */
-    public function sync_articles($force_resync = false, $pushed_articles = null) {
+    public function sync_articles($force_resync = false, $pushed_articles = null, $deleted_article_ids = null) {
         global $wpdb;
 
         if (empty($this->api_key) && $pushed_articles === null) {
@@ -146,7 +146,7 @@ class AutoSEO_API {
         }
 
         try {
-            return $this->do_sync_articles($force_resync, $pushed_articles);
+            return $this->do_sync_articles($force_resync, $pushed_articles, $deleted_article_ids);
         } finally {
             // Release lock
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -161,12 +161,14 @@ class AutoSEO_API {
      * @param array|null $pushed_articles Articles pushed directly from the server (bypasses API call)
      * @return array|WP_Error
      */
-    private function do_sync_articles($force_resync = false, $pushed_articles = null) {
+    private function do_sync_articles($force_resync = false, $pushed_articles = null, $deleted_article_ids_from_trigger = null) {
         global $wpdb;
 
         // In push mode, the server pushes images separately after articles are processed.
         // Skip outbound image downloads to avoid timeouts on servers with restricted connectivity.
         $is_push_mode = ($pushed_articles !== null && is_array($pushed_articles));
+
+        $deleted_article_ids = is_array($deleted_article_ids_from_trigger) ? $deleted_article_ids_from_trigger : array();
 
         if ($is_push_mode) {
             $this->log_debug(sprintf('Processing %d pushed articles from server (no API call needed, images will be pushed separately)', count($pushed_articles)));
@@ -208,10 +210,19 @@ class AutoSEO_API {
             }
 
             $articles = $data['articles'];
+            $api_deleted_ids = isset($data['deleted_article_ids']) && is_array($data['deleted_article_ids'])
+                ? $data['deleted_article_ids']
+                : array();
+            $deleted_article_ids = array_unique(array_merge($deleted_article_ids, $api_deleted_ids));
         }
         $table_name = $wpdb->prefix . 'autoseo_articles';
         $synced_count = 0;
         $errors = array();
+
+        // Trash WordPress posts for articles deleted from the AutoSEO dashboard
+        if (!empty($deleted_article_ids)) {
+            $this->trash_deleted_articles($deleted_article_ids, $table_name);
+        }
 
         // Save sync time BEFORE processing to prevent timeout-induced loops.
         // If the plugin times out mid-processing, the next sync will use 'since'
@@ -626,6 +637,11 @@ class AutoSEO_API {
                     }
                 }
 
+                // Store author box thumbnail URL from API as a site-level option
+                if (array_key_exists('author_box_thumbnail_url', $article)) {
+                    update_option('autoseo_author_box_remote_url', $article['author_box_thumbnail_url'] ?: '');
+                }
+
                 // Auto-publish NEW articles (not already published ones)
                 if ($article_data['status'] === 'pending') {
                     $article_table_id = $existing ? $existing->id : $wpdb->insert_id;
@@ -676,6 +692,59 @@ class AutoSEO_API {
             'synced_count' => $synced_count,
             'errors' => $errors,
         );
+    }
+
+    /**
+     * Trash WordPress posts for articles deleted from the AutoSEO dashboard.
+     *
+     * @param array  $deleted_article_ids AutoSEO article IDs that were deleted
+     * @param string $table_name          wp_autoseo_articles table name
+     */
+    private function trash_deleted_articles($deleted_article_ids, $table_name) {
+        global $wpdb;
+
+        foreach ($deleted_article_ids as $deleted_id) {
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            $existing = $wpdb->get_row($wpdb->prepare(
+                "SELECT * FROM {$table_name} WHERE autoseo_id = %s",
+                (string) $deleted_id
+            ));
+
+            if (!$existing) {
+                continue;
+            }
+
+            if ($existing->status === 'trashed') {
+                $this->log_debug(sprintf('Article %s already trashed locally, skipping', $deleted_id));
+                continue;
+            }
+
+            if (!empty($existing->post_id)) {
+                $wp_post = get_post($existing->post_id);
+                if ($wp_post && $wp_post->post_status !== 'trash') {
+                    // Bypass the plugin's own trash-prevention hook
+                    global $autoseo_allow_trash;
+                    $autoseo_allow_trash = true;
+                    wp_trash_post($existing->post_id);
+                    $autoseo_allow_trash = false;
+                    $this->log_debug(sprintf(
+                        'Trashed WordPress post %d for deleted article %s ("%s")',
+                        $existing->post_id,
+                        $deleted_id,
+                        $existing->title
+                    ));
+                }
+            }
+
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            $wpdb->update(
+                $table_name,
+                array('post_id' => null, 'status' => 'trashed'),
+                array('id' => $existing->id),
+                array('%s', '%s'),
+                array('%d')
+            );
+        }
     }
 
     /**
