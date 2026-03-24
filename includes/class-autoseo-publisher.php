@@ -179,6 +179,63 @@ class AutoSEO_Publisher {
             }
         }
 
+        // DUPLICATE PREVENTION (previous versions): Check if this article replaces a previous version.
+        // When users submit feedback, AutoSEO creates a new article version with a new ID.
+        // The previous_article_ids array contains all ancestor IDs so we can find the existing
+        // WordPress post and update it instead of creating a duplicate.
+        if (!empty($article->previous_article_ids)) {
+            $prev_ids = is_string($article->previous_article_ids) 
+                ? json_decode($article->previous_article_ids, true) 
+                : (array) $article->previous_article_ids;
+            
+            if (!empty($prev_ids)) {
+                foreach ($prev_ids as $prev_id) {
+                    $prev_meta_query = new WP_Query(array(
+                        'post_type'              => 'post',
+                        'post_status'            => array('publish', 'draft', 'pending', 'private', 'future'),
+                        'posts_per_page'         => 1,
+                        'no_found_rows'          => true,
+                        'ignore_sticky_posts'    => true,
+                        'update_post_term_cache' => false,
+                        'update_post_meta_cache' => false,
+                        'meta_query'             => array(
+                            array(
+                                'key'   => '_autoseo_article_id',
+                                'value' => (string) $prev_id,
+                            ),
+                        ),
+                    ));
+                    $existing_post_by_prev = !empty($prev_meta_query->posts) ? $prev_meta_query->posts[0] : null;
+                    wp_reset_postdata();
+
+                    if ($existing_post_by_prev && $existing_post_by_prev->post_status !== 'trash') {
+                        update_post_meta($existing_post_by_prev->ID, '_autoseo_article_id', $article->autoseo_id);
+
+                        $wpdb->update(
+                            $table_name,
+                            array(
+                                'post_id' => $existing_post_by_prev->ID,
+                                'status' => 'published',
+                            ),
+                            array('id' => $article_table_id),
+                            array('%d', '%s'),
+                            array('%d')
+                        );
+
+                        $this->log_debug(sprintf(
+                            'Article "%s" (autoseo_id: %s) found existing post via previous version %s (Post ID: %d) - updating meta and content',
+                            $article->title,
+                            $article->autoseo_id,
+                            $prev_id,
+                            $existing_post_by_prev->ID
+                        ));
+
+                        return $this->update_existing_article($article_table_id, $article, $existing_post_by_prev, false, $skip_image_downloads);
+                    }
+                }
+            }
+        }
+
         // DUPLICATE PREVENTION (title-based): Fallback check for posts without _autoseo_article_id meta
         // Excludes trashed posts so articles can be republished after user deletes old copies
         $title_query = new WP_Query(array(

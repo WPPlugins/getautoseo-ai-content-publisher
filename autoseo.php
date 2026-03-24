@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.56
+ * Version: 1.3.57
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.56');
+define('AUTOSEO_VERSION', '1.3.57');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -136,6 +136,9 @@ class AutoSEO_Plugin {
 
         // Hook for when posts are published (including manual publishing in WP admin)
         add_action('transition_post_status', array($this, 'handle_post_status_transition'), 10, 3);
+
+        // Hook for when a published post's permalink changes (user edits slug)
+        add_action('post_updated', array($this, 'handle_post_permalink_change'), 10, 3);
 
         // Deferred rewrite rules flush (set during activation to avoid .htaccess issues on slow hosts)
         add_action('admin_init', array($this, 'maybe_flush_rewrite_rules'));
@@ -503,6 +506,7 @@ class AutoSEO_Plugin {
         $this->add_intended_published_at_column();
         $this->add_faq_schema_column();
         $this->add_hero_image_alt_column();
+        $this->add_previous_article_ids_column();
         $this->add_settings_created_at_column();
         
         // Set transient to prevent running again for 1 hour
@@ -527,6 +531,7 @@ class AutoSEO_Plugin {
         $this->add_intended_published_at_column();
         $this->add_faq_schema_column();
         $this->add_hero_image_alt_column();
+        $this->add_previous_article_ids_column();
         $this->add_settings_created_at_column();
         $this->maybe_convert_tables_to_utf8mb4();
         
@@ -1114,6 +1119,9 @@ class AutoSEO_Plugin {
         // Add hero_image_alt column for image alt text
         $this->add_hero_image_alt_column();
 
+        // Add previous_article_ids column for feedback rewrite version tracking
+        $this->add_previous_article_ids_column();
+
         // Settings table for plugin-specific settings
         $settings_table = $wpdb->prefix . 'autoseo_settings';
 
@@ -1421,6 +1429,35 @@ class AutoSEO_Plugin {
             } else {
                 // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
                 error_log('[AutoSEO] Added hero_image_alt column for image alt text');
+            }
+        }
+    }
+
+    /**
+     * Add previous_article_ids column for tracking feedback rewrite version chains.
+     * When users rewrite articles via feedback, a new article ID is created.
+     * This column stores the chain of previous IDs so the plugin can match
+     * the new version to the existing WordPress post.
+     */
+    private function add_previous_article_ids_column() {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'autoseo_articles';
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+        $column_exists = $wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'previous_article_ids'
+        ));
+
+        if (empty($column_exists)) {
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $table_name is escaped with esc_sql()
+            $result = $wpdb->query(
+                "ALTER TABLE " . esc_sql($table_name) . " ADD COLUMN previous_article_ids TEXT DEFAULT NULL"
+            );
+            if ($result !== false) {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[AutoSEO] Added previous_article_ids column to articles table');
             }
         }
     }
@@ -2518,6 +2555,53 @@ class AutoSEO_Plugin {
                 $post->ID,
                 $autoseo_article_id,
                 $published_url
+            ));
+        }
+    }
+
+    /**
+     * Detect when a published AutoSEO article's permalink changes and notify the API.
+     *
+     * WordPress fires `post_updated` after a post is saved. We compare the old
+     * and new slugs (post_name) to detect permalink edits.
+     */
+    public function handle_post_permalink_change($post_id, $post_after, $post_before) {
+        if ($post_after->post_type !== 'post' || $post_after->post_status !== 'publish') {
+            return;
+        }
+
+        if ($post_before->post_name === $post_after->post_name) {
+            return;
+        }
+
+        $autoseo_article_id = get_post_meta($post_id, '_autoseo_article_id', true);
+        if (empty($autoseo_article_id)) {
+            return;
+        }
+
+        $new_url = get_permalink($post_id);
+        $old_url_approx = str_replace(
+            '/' . $post_after->post_name . '/',
+            '/' . $post_before->post_name . '/',
+            $new_url
+        );
+
+        $api = new AutoSEO_API();
+        $api->send_webhook('article_url_updated', array(
+            'article_id'        => $autoseo_article_id,
+            'wordpress_post_id' => $post_id,
+            'published_url'     => $new_url,
+            'old_url'           => $old_url_approx,
+        ));
+
+        if (get_option('autoseo_debug_mode', '0') === '1') {
+            error_log(sprintf(
+                'AutoSEO: Permalink changed for post %d (AutoSEO ID: %s), old slug: %s → new slug: %s, new URL: %s',
+                $post_id,
+                $autoseo_article_id,
+                $post_before->post_name,
+                $post_after->post_name,
+                $new_url
             ));
         }
     }

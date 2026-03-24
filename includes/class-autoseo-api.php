@@ -244,6 +244,12 @@ class AutoSEO_API {
                     continue;
                 }
 
+                // Pre-compute previous_article_ids JSON for storage
+                $previous_article_ids_json = null;
+                if (!empty($article['previous_article_ids']) && is_array($article['previous_article_ids'])) {
+                    $previous_article_ids_json = wp_json_encode($article['previous_article_ids']);
+                }
+
                 // Check if article already exists in our sync table
                 // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
                 $existing = $wpdb->get_row($wpdb->prepare(
@@ -272,7 +278,44 @@ class AutoSEO_API {
                     $existing_post = !empty($meta_query->posts) ? $meta_query->posts[0] : null;
                     wp_reset_postdata();
 
-                    // Fallback: check by title if no meta match found
+                    // Fallback: check previous article versions (feedback rewrites create new IDs)
+                    $matched_via_previous_version = false;
+                    if (!$existing_post && !empty($article['previous_article_ids']) && is_array($article['previous_article_ids'])) {
+                        foreach ($article['previous_article_ids'] as $prev_id) {
+                            $prev_meta_query = new WP_Query(array(
+                                'post_type'              => 'post',
+                                'post_status'            => array('publish', 'draft', 'pending', 'private', 'future'),
+                                'posts_per_page'         => 1,
+                                'no_found_rows'          => true,
+                                'ignore_sticky_posts'    => true,
+                                'update_post_term_cache' => false,
+                                'update_post_meta_cache' => false,
+                                'meta_query'             => array(
+                                    array(
+                                        'key'   => '_autoseo_article_id',
+                                        'value' => (string) $prev_id,
+                                    ),
+                                ),
+                            ));
+                            $existing_post = !empty($prev_meta_query->posts) ? $prev_meta_query->posts[0] : null;
+                            wp_reset_postdata();
+
+                            if ($existing_post) {
+                                update_post_meta($existing_post->ID, '_autoseo_article_id', (string) $article['id']);
+                                $matched_via_previous_version = true;
+                                $this->log_debug(sprintf(
+                                    'Article "%s" (ID: %s) matched existing post via previous version %s (Post ID: %d) - updated meta',
+                                    $article['title'],
+                                    $article['id'],
+                                    $prev_id,
+                                    $existing_post->ID
+                                ));
+                                break;
+                            }
+                        }
+                    }
+
+                    // Fallback: check by title if no meta or previous version match found
                     if (!$existing_post) {
                         $title_query = new WP_Query(array(
                             'post_type'              => 'post',
@@ -297,6 +340,13 @@ class AutoSEO_API {
                         ));
                         
                         if (!$existing) {
+                            // Use epoch synced_at for previous version matches as a safety
+                            // net: if the immediate content update below fails, the next
+                            // sync cycle will retry because api_updated_at > epoch.
+                            $linked_synced_at = $matched_via_previous_version
+                                ? '2000-01-01 00:00:00'
+                                : current_time('mysql');
+
                             $wpdb->insert(
                                 $table_name,
                                 array(
@@ -316,13 +366,35 @@ class AutoSEO_API {
                                     'infographic_html' => $this->sanitize_for_db($article['infographic_html'] ?? null),
                                     'infographic_image_url' => $article['infographic_image_url'] ?? null,
                                     'status' => 'linked',
-                                    'synced_at' => current_time('mysql'),
+                                    'synced_at' => $linked_synced_at,
+                                    'previous_article_ids' => $previous_article_ids_json ?? null,
                                 ),
-                                array('%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                                array('%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
                             );
+
+                            // Clean up stale sync table rows for replaced article versions
+                            if (!empty($article['previous_article_ids']) && is_array($article['previous_article_ids'])) {
+                                foreach ($article['previous_article_ids'] as $old_id) {
+                                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                                    $wpdb->delete($table_name, array('autoseo_id' => (string) $old_id), array('%s'));
+                                }
+                            }
+
+                            // For previous version matches: refresh $existing and fall
+                            // through to the update path so the rewritten content is
+                            // pushed to WordPress in the same sync cycle.
+                            if ($matched_via_previous_version) {
+                                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                                $existing = $wpdb->get_row($wpdb->prepare(
+                                    "SELECT * FROM {$table_name} WHERE autoseo_id = %s",
+                                    $article['id']
+                                ));
+                            }
                         }
                         
-                        continue;
+                        if (!$matched_via_previous_version) {
+                            continue;
+                        }
                     }
                 }
 
@@ -376,6 +448,7 @@ class AutoSEO_API {
                     'synced_at' => current_time('mysql'),
                     'intended_published_at' => $intended_published_at,
                     'faq_schema' => isset($article['faq_schema']) ? wp_json_encode($article['faq_schema']) : null,
+                    'previous_article_ids' => $previous_article_ids_json,
                 );
 
                 if ($existing) {
@@ -393,7 +466,7 @@ class AutoSEO_API {
                         $table_name,
                         $update_data,
                         array('autoseo_id' => $article['id']),
-                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'),
                         array('%s')
                     );
                     
@@ -543,7 +616,7 @@ class AutoSEO_API {
                     $insert_result = $wpdb->insert(
                         $table_name,
                         $article_data,
-                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
+                        array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s')
                     );
                     
                     if ($insert_result === false) {
