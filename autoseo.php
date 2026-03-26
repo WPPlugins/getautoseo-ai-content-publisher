@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.58
+ * Version: 1.3.59
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.58');
+define('AUTOSEO_VERSION', '1.3.59');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -105,6 +105,7 @@ class AutoSEO_Plugin {
 
         // AJAX handlers
         add_action('wp_ajax_autoseo_save_settings', array($this, 'ajax_save_settings'));
+        add_action('wp_ajax_autoseo_save_post_category', array($this, 'ajax_save_post_category'));
         add_action('wp_ajax_autoseo_test_connection', array($this, 'ajax_test_connection'));
         add_action('wp_ajax_autoseo_sync_articles', array($this, 'ajax_sync_articles'));
         add_action('wp_ajax_autoseo_publish_article', array($this, 'ajax_publish_article'));
@@ -131,8 +132,11 @@ class AutoSEO_Plugin {
         // Add anchor IDs to headings for TOC linking (runs early to ensure IDs exist)
         add_filter('the_content', array($this, 'add_heading_anchor_ids'), 5);
 
-        // Allow YouTube iframes in post content (WordPress strips iframes by default for security)
-        add_filter('wp_kses_allowed_html', array($this, 'allow_youtube_iframes'), 10, 2);
+        // Allow YouTube iframes and SVG icons in post content (WordPress strips these by default)
+        add_filter('wp_kses_allowed_html', array($this, 'allow_autoseo_html_elements'), 10, 2);
+
+        // Allow display/flex CSS properties in inline styles (WordPress strips them by default)
+        add_filter('safe_style_css', array($this, 'allow_additional_css_properties'));
 
         // Hook for when posts are published (including manual publishing in WP admin)
         add_action('transition_post_status', array($this, 'handle_post_status_transition'), 10, 3);
@@ -555,12 +559,11 @@ class AutoSEO_Plugin {
 
     /**
      * Remove duplicate WordPress posts created by AutoSEO.
-     * Groups posts by _autoseo_article_id meta, keeps the oldest, trashes the rest.
+     * Groups posts by _autoseo_article_id meta, keeps the newest, trashes the rest.
      */
     private function cleanup_duplicate_posts() {
-        global $wpdb;
+        global $wpdb, $autoseo_allow_trash;
 
-        // Find autoseo_article_ids that have more than one non-trashed post
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $duplicates = $wpdb->get_results(
             "SELECT meta_value AS autoseo_id, COUNT(*) AS cnt, GROUP_CONCAT(post_id ORDER BY post_id ASC) AS post_ids
@@ -577,26 +580,43 @@ class AutoSEO_Plugin {
         }
 
         $trashed_count = 0;
+        $table_name = $wpdb->prefix . 'autoseo_articles';
 
         foreach ($duplicates as $dup) {
             $post_ids = array_map('intval', explode(',', $dup->post_ids));
-            $keep_id = array_shift($post_ids); // Keep the oldest (lowest ID)
+            $keep_id = array_pop($post_ids); // Keep the newest (highest ID)
 
+            $all_trashed = true;
+            $autoseo_allow_trash = true;
             foreach ($post_ids as $trash_id) {
-                wp_trash_post($trash_id);
-                $trashed_count++;
+                $result = wp_trash_post($trash_id);
+                if ($result) {
+                    $trashed_count++;
+                    $this->log_debug(sprintf(
+                        'Duplicate cleanup: trashed post %d (duplicate of autoseo_id %s, keeping post %d)',
+                        $trash_id, $dup->autoseo_id, $keep_id
+                    ));
+                } else {
+                    $all_trashed = false;
+                    $this->log_debug(sprintf(
+                        'Duplicate cleanup: FAILED to trash post %d (autoseo_id %s) — skipping sync table update for this group',
+                        $trash_id, $dup->autoseo_id
+                    ));
+                }
             }
+            $autoseo_allow_trash = false;
 
-            // Update sync table to point to the kept post
-            $table_name = $wpdb->prefix . 'autoseo_articles';
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            $wpdb->update(
-                $table_name,
-                array('post_id' => $keep_id, 'status' => 'published'),
-                array('autoseo_id' => $dup->autoseo_id),
-                array('%d', '%s'),
-                array('%s')
-            );
+            // Only update sync table if all duplicates were successfully trashed
+            if ($all_trashed) {
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                $wpdb->update(
+                    $table_name,
+                    array('post_id' => $keep_id, 'status' => 'published'),
+                    array('autoseo_id' => $dup->autoseo_id),
+                    array('%d', '%s'),
+                    array('%s')
+                );
+            }
         }
 
         if ($trashed_count > 0) {
@@ -823,13 +843,30 @@ class AutoSEO_Plugin {
                     </div>
                     <?php endif; ?>
 
+                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; margin-bottom: 30px;">
+                        <label for="autoseo-setup-category-manual" style="display: block; margin-bottom: 8px; font-weight: 600; color: #374151; font-size: 15px;">
+                            <?php esc_html_e('This is the category your articles will be published in:', 'getautoseo-ai-content-publisher'); ?>
+                        </label>
+                        <?php wp_dropdown_categories(array(
+                            'name' => 'autoseo_setup_category_manual',
+                            'id' => 'autoseo-setup-category-manual',
+                            'selected' => get_option('autoseo_post_category', '1'),
+                            'hide_empty' => false,
+                            'show_option_none' => __('Select Category', 'getautoseo-ai-content-publisher'),
+                            'class' => 'autoseo-category-select',
+                        )); ?>
+                        <p style="margin: 6px 0 0; color: #9ca3af; font-size: 13px;">
+                            <?php esc_html_e('You can change this later in Settings.', 'getautoseo-ai-content-publisher'); ?>
+                        </p>
+                    </div>
+
                     <div style="text-align: center;">
-                        <a href="<?php echo esc_url(admin_url('admin.php?page=autoseo')); ?>" 
-                           style="display: inline-block; background: linear-gradient(135deg, #3b82f6, #1d4ed8); color: white; text-decoration: none; padding: 14px 32px; border-radius: 6px; font-size: 16px; font-weight: 600; transition: transform 0.2s;"
-                           onmouseover="this.style.transform='translateY(-2px)'"
-                           onmouseout="this.style.transform='translateY(0)'">
+                        <button type="button" id="autoseo-manual-continue-btn" onclick="autoseoSaveCategoryAndContinue('manual')" 
+                            style="display: inline-block; background: linear-gradient(135deg, #3b82f6, #1d4ed8); color: white; border: none; padding: 14px 32px; border-radius: 6px; font-size: 16px; font-weight: 600; cursor: pointer; transition: transform 0.2s;"
+                            onmouseover="this.style.transform='translateY(-2px)'"
+                            onmouseout="this.style.transform='translateY(0)'">
                             🎯 <?php esc_html_e('Go to AutoSEO Dashboard', 'getautoseo-ai-content-publisher'); ?>
-                        </a>
+                        </button>
                     </div>
 
                     <div style="text-align: center; margin-top: 20px;">
@@ -839,6 +876,41 @@ class AutoSEO_Plugin {
                     </div>
                 </div>
             </div>
+
+            <style>
+                .autoseo-category-select { width: 100%; padding: 10px 12px; border: 2px solid #e5e7eb; border-radius: 6px; font-size: 15px; background: #fff; cursor: pointer; }
+                .autoseo-category-select:focus { border-color: #3b82f6; outline: none; }
+            </style>
+            <script>
+            function autoseoSaveCategoryAndContinue(variant) {
+                var select = document.getElementById('autoseo-setup-category-manual');
+                var btn = document.getElementById('autoseo-manual-continue-btn');
+                var categoryId = select ? select.value : '0';
+
+                btn.disabled = true;
+                btn.style.opacity = '0.6';
+                btn.textContent = '<?php echo esc_js(__('Saving...', 'getautoseo-ai-content-publisher')); ?>';
+
+                if (categoryId && categoryId !== '-1' && categoryId !== '0') {
+                    var formData = new FormData();
+                    formData.append('action', 'autoseo_save_post_category');
+                    formData.append('nonce', '<?php echo esc_js(wp_create_nonce('autoseo_ajax_nonce')); ?>');
+                    formData.append('category_id', categoryId);
+
+                    fetch('<?php echo esc_url(admin_url('admin-ajax.php')); ?>', {
+                        method: 'POST',
+                        body: formData,
+                        credentials: 'same-origin'
+                    }).then(function() {
+                        window.location.href = '<?php echo esc_url(admin_url('admin.php?page=autoseo&setup=complete')); ?>';
+                    }).catch(function() {
+                        window.location.href = '<?php echo esc_url(admin_url('admin.php?page=autoseo&setup=complete')); ?>';
+                    });
+                } else {
+                    window.location.href = '<?php echo esc_url(admin_url('admin.php?page=autoseo&setup=complete')); ?>';
+                }
+            }
+            </script>
             <?php
             return;
         }
@@ -887,9 +959,28 @@ class AutoSEO_Plugin {
                                 <?php esc_html_e('Connected Successfully!', 'getautoseo-ai-content-publisher'); ?>
                             </h3>
                             <p id="auto-verify-site-name" style="margin: 0 0 16px 0; color: #059669; font-size: 14px;"></p>
-                            <p style="margin: 0; color: #6b7280; font-size: 14px;">
-                                <?php esc_html_e('Syncing your articles now...', 'getautoseo-ai-content-publisher'); ?>
-                            </p>
+
+                            <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin-top: 16px; text-align: left;">
+                                <label for="autoseo-setup-category" style="display: block; margin-bottom: 8px; font-weight: 600; color: #374151; font-size: 14px;">
+                                    <?php esc_html_e('This is the category your articles will be published in:', 'getautoseo-ai-content-publisher'); ?>
+                                </label>
+                                <?php wp_dropdown_categories(array(
+                                    'name' => 'autoseo_setup_category',
+                                    'id' => 'autoseo-setup-category',
+                                    'selected' => get_option('autoseo_post_category', '1'),
+                                    'hide_empty' => false,
+                                    'show_option_none' => __('Select Category', 'getautoseo-ai-content-publisher'),
+                                    'class' => 'autoseo-category-select',
+                                )); ?>
+                                <p style="margin: 6px 0 0; color: #9ca3af; font-size: 12px;">
+                                    <?php esc_html_e('You can change this later in Settings.', 'getautoseo-ai-content-publisher'); ?>
+                                </p>
+                            </div>
+
+                            <button type="button" id="autoseo-setup-continue-btn" onclick="autoseoSaveCategoryAndContinue()" 
+                                style="margin-top: 16px; width: 100%; background: linear-gradient(135deg, #3b82f6, #1d4ed8); color: white; border: none; padding: 12px 24px; border-radius: 6px; font-size: 15px; font-weight: 600; cursor: pointer; transition: background 0.2s;">
+                                <?php esc_html_e('Continue to Dashboard →', 'getautoseo-ai-content-publisher'); ?>
+                            </button>
                         </div>
                         
                         <div id="auto-verify-failed" style="display: none;">
@@ -970,12 +1061,57 @@ class AutoSEO_Plugin {
             .notice-info {
                 border-left-color: #3b82f6 !important;
             }
+            .autoseo-category-select {
+                width: 100%;
+                padding: 10px 12px;
+                border: 2px solid #e5e7eb;
+                border-radius: 6px;
+                font-size: 15px;
+                background: #fff;
+                cursor: pointer;
+            }
+            .autoseo-category-select:focus {
+                border-color: #3b82f6;
+                outline: none;
+            }
         </style>
+
+        <script>
+        function autoseoSaveCategoryAndContinue(variant) {
+            var selectId = variant === 'manual' ? 'autoseo-setup-category-manual' : 'autoseo-setup-category';
+            var btnId = variant === 'manual' ? 'autoseo-manual-continue-btn' : 'autoseo-setup-continue-btn';
+            var select = document.getElementById(selectId);
+            var btn = document.getElementById(btnId);
+            var categoryId = select ? select.value : '0';
+
+            btn.disabled = true;
+            btn.style.opacity = '0.6';
+            btn.textContent = '<?php echo esc_js(__('Saving...', 'getautoseo-ai-content-publisher')); ?>';
+
+            if (categoryId && categoryId !== '-1' && categoryId !== '0') {
+                var formData = new FormData();
+                formData.append('action', 'autoseo_save_post_category');
+                formData.append('nonce', '<?php echo esc_js(wp_create_nonce('autoseo_ajax_nonce')); ?>');
+                formData.append('category_id', categoryId);
+
+                fetch('<?php echo esc_url(admin_url('admin-ajax.php')); ?>', {
+                    method: 'POST',
+                    body: formData,
+                    credentials: 'same-origin'
+                }).then(function() {
+                    window.location.href = '<?php echo esc_url(admin_url('admin.php?page=autoseo&setup=complete')); ?>';
+                }).catch(function() {
+                    window.location.href = '<?php echo esc_url(admin_url('admin.php?page=autoseo&setup=complete')); ?>';
+                });
+            } else {
+                window.location.href = '<?php echo esc_url(admin_url('admin.php?page=autoseo&setup=complete')); ?>';
+            }
+        }
+        </script>
         
         <?php if (!$is_localhost): ?>
         <script>
         (function() {
-            // Auto-verify on page load
             document.addEventListener('DOMContentLoaded', function() {
                 attemptAutoVerification();
             });
@@ -1006,16 +1142,10 @@ class AutoSEO_Plugin {
                     loadingEl.style.display = 'none';
                     
                     if (data.success) {
-                        // Success! Show success message and redirect
                         successEl.style.display = 'block';
                         if (data.data && data.data.site_name) {
                             siteNameEl.textContent = 'Connected to: ' + data.data.site_name;
                         }
-                        
-                        // Trigger article sync, then redirect
-                        setTimeout(function() {
-                            window.location.href = '<?php echo esc_url(admin_url('admin.php?page=autoseo&setup=complete')); ?>';
-                        }, 2000);
                     } else {
                         // Failed - show manual form
                         failedEl.style.display = 'block';
@@ -1613,6 +1743,22 @@ class AutoSEO_Plugin {
 
         // Save settings logic here
         wp_send_json_success(array('message' => __('Settings saved successfully', 'getautoseo-ai-content-publisher')));
+    }
+
+    public function ajax_save_post_category() {
+        check_ajax_referer('autoseo_ajax_nonce', 'nonce');
+
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('message' => __('Insufficient permissions', 'getautoseo-ai-content-publisher')));
+        }
+
+        $category_id = isset($_POST['category_id']) ? absint($_POST['category_id']) : 0;
+        if ($category_id > 0 && term_exists($category_id, 'category')) {
+            update_option('autoseo_post_category', $category_id);
+            wp_send_json_success(array('message' => __('Category saved', 'getautoseo-ai-content-publisher')));
+        }
+
+        wp_send_json_error(array('message' => __('Invalid category', 'getautoseo-ai-content-publisher')));
     }
 
     public function ajax_test_connection() {
@@ -2852,21 +2998,19 @@ class AutoSEO_Plugin {
     }
 
     /**
-     * Allow YouTube iframes in post content
-     * WordPress strips iframes by default through wp_kses_post() for security
-     * This filter adds YouTube iframes to the allowed HTML tags
+     * Allow AutoSEO HTML elements in post content.
+     * WordPress strips iframes, SVGs, etc. by default through wp_kses_post().
      * 
      * @param array  $allowed_tags Array of allowed HTML tags and attributes
      * @param string $context      The context for the allowed tags (e.g., 'post')
      * @return array Modified array of allowed tags
      */
-    public function allow_youtube_iframes($allowed_tags, $context) {
-        // Only modify for post context
+    public function allow_autoseo_html_elements($allowed_tags, $context) {
         if ($context !== 'post') {
             return $allowed_tags;
         }
 
-        // Add iframe with specific attributes for YouTube embeds
+        // YouTube iframes
         $allowed_tags['iframe'] = array(
             'src'             => true,
             'width'           => true,
@@ -2880,8 +3024,30 @@ class AutoSEO_Plugin {
             'loading'         => true,
         );
 
-        // Ensure `id` is allowed on heading tags so TOC anchor IDs survive wp_kses filtering
-        // WordPress may strip `id` during cron-based wp_insert_post (no authenticated user)
+        // SVG elements for author box social icons
+        $allowed_tags['svg'] = array(
+            'xmlns'       => true,
+            'width'       => true,
+            'height'      => true,
+            'viewbox'     => true,
+            'fill'        => true,
+            'stroke'      => true,
+            'class'       => true,
+            'style'       => true,
+            'aria-hidden' => true,
+            'role'        => true,
+        );
+        $allowed_tags['path'] = array(
+            'd'              => true,
+            'fill'           => true,
+            'stroke'         => true,
+            'stroke-width'   => true,
+            'stroke-linecap' => true,
+            'fill-rule'      => true,
+            'clip-rule'      => true,
+        );
+
+        // Heading IDs for TOC anchor links (wp_kses strips id during cron-based inserts)
         $heading_tags = array('h1', 'h2', 'h3', 'h4', 'h5', 'h6');
         foreach ($heading_tags as $tag) {
             if (!isset($allowed_tags[$tag])) {
@@ -2892,6 +3058,28 @@ class AutoSEO_Plugin {
         }
 
         return $allowed_tags;
+    }
+
+    /**
+     * Allow additional CSS properties in inline styles.
+     * WordPress strips display, flex, gap, etc. by default.
+     */
+    public function allow_additional_css_properties($styles) {
+        $styles[] = 'display';
+        $styles[] = 'gap';
+        $styles[] = 'flex';
+        $styles[] = 'flex-shrink';
+        $styles[] = 'flex-grow';
+        $styles[] = 'flex-direction';
+        $styles[] = 'flex-wrap';
+        $styles[] = 'align-items';
+        $styles[] = 'justify-content';
+        $styles[] = 'object-fit';
+        $styles[] = 'transition';
+        $styles[] = 'letter-spacing';
+        $styles[] = 'text-transform';
+        $styles[] = 'min-width';
+        return $styles;
     }
 
     /**

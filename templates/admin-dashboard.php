@@ -23,13 +23,55 @@ $autoseo_api_connection = empty(get_option('autoseo_api_key')) ? false : true;
     // Show success message for auto-verification
     // phpcs:ignore WordPress.Security.NonceVerification.Recommended
     if (isset($_GET['auto_verified']) && $_GET['auto_verified'] === '1'): 
+        $autoseo_current_cat = get_option('autoseo_post_category', '1');
+        $autoseo_cat_obj = get_category($autoseo_current_cat);
+        $autoseo_cat_name = ($autoseo_cat_obj && !is_wp_error($autoseo_cat_obj)) ? $autoseo_cat_obj->name : __('Uncategorized', 'getautoseo-ai-content-publisher');
     ?>
-    <div class="notice notice-success is-dismissible" style="margin: 15px 0; padding: 12px 15px;">
-        <p style="margin: 0; font-size: 14px;">
+    <div style="margin: 15px 0; padding: 20px; background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px;">
+        <p style="margin: 0 0 12px; font-size: 15px;">
             <strong>🎉 <?php esc_html_e('Connected automatically!', 'getautoseo-ai-content-publisher'); ?></strong>
             <?php esc_html_e('Your WordPress site is now linked to AutoSEO. Articles will sync automatically.', 'getautoseo-ai-content-publisher'); ?>
         </p>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <label for="autoseo-dashboard-category" style="font-weight: 600; color: #374151; font-size: 14px; white-space: nowrap;">
+                <?php esc_html_e('Articles will be published in:', 'getautoseo-ai-content-publisher'); ?>
+            </label>
+            <?php wp_dropdown_categories(array(
+                'name' => 'autoseo_dashboard_category',
+                'id' => 'autoseo-dashboard-category',
+                'selected' => $autoseo_current_cat,
+                'hide_empty' => false,
+                'show_option_none' => __('Select Category', 'getautoseo-ai-content-publisher'),
+                'class' => 'autoseo-dash-cat-select',
+            )); ?>
+            <span id="autoseo-cat-save-status" style="font-size: 13px; color: #059669; display: none;">✓ <?php esc_html_e('Saved', 'getautoseo-ai-content-publisher'); ?></span>
+        </div>
+        <p style="margin: 8px 0 0; color: #9ca3af; font-size: 12px;">
+            <?php esc_html_e('You can change this later in Settings.', 'getautoseo-ai-content-publisher'); ?>
+        </p>
     </div>
+    <style>.autoseo-dash-cat-select { padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; cursor: pointer; } .autoseo-dash-cat-select:focus { border-color: #3b82f6; outline: none; }</style>
+    <script>
+    (function() {
+        var select = document.getElementById('autoseo-dashboard-category');
+        var status = document.getElementById('autoseo-cat-save-status');
+        if (!select) return;
+        select.addEventListener('change', function() {
+            var categoryId = select.value;
+            if (!categoryId || categoryId === '-1' || categoryId === '0') return;
+            status.style.display = 'none';
+            var formData = new FormData();
+            formData.append('action', 'autoseo_save_post_category');
+            formData.append('nonce', '<?php echo esc_js(wp_create_nonce('autoseo_ajax_nonce')); ?>');
+            formData.append('category_id', categoryId);
+            fetch('<?php echo esc_url(admin_url('admin-ajax.php')); ?>', {
+                method: 'POST', body: formData, credentials: 'same-origin'
+            }).then(function() {
+                status.style.display = 'inline';
+            });
+        });
+    })();
+    </script>
     <?php 
     // phpcs:ignore WordPress.Security.NonceVerification.Recommended
     elseif (isset($_GET['setup']) && $_GET['setup'] === 'complete'): 
