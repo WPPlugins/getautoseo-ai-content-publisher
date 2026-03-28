@@ -3,7 +3,7 @@
  * Plugin Name: GetAutoSEO AI Tool
  * Plugin URI: https://getautoseo.com
  * Description: Automate your SEO content creation and publishing with AI-powered tools. Generate high-quality articles, optimize for search engines, and publish directly to your WordPress site.
- * Version: 1.3.59
+ * Version: 1.3.60
  * Author: GetAutoSEO Team
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AUTOSEO_VERSION', '1.3.59');
+define('AUTOSEO_VERSION', '1.3.60');
 define('AUTOSEO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('AUTOSEO_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AUTOSEO_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -1947,27 +1947,13 @@ class AutoSEO_Plugin {
      * Validates the API key and optional HMAC signature from request headers.
      */
     public function rest_api_permission_check($request) {
-        $auth_header = $request->get_header('Authorization');
-        
-        if (empty($auth_header)) {
+        $token = $this->extract_api_token($request);
+
+        if (empty($token)) {
             $this->log_auth_failure('missing_auth_header', $request);
             return new WP_Error(
                 'rest_forbidden',
                 __('Authorization header is required', 'getautoseo-ai-content-publisher'),
-                array('status' => 401)
-            );
-        }
-
-        $token = '';
-        if (preg_match('/^Bearer\s+(.+)$/i', $auth_header, $matches)) {
-            $token = $matches[1];
-        }
-
-        if (empty($token)) {
-            $this->log_auth_failure('invalid_auth_format', $request);
-            return new WP_Error(
-                'rest_forbidden',
-                __('Invalid Authorization header format', 'getautoseo-ai-content-publisher'),
                 array('status' => 401)
             );
         }
@@ -1983,28 +1969,40 @@ class AutoSEO_Plugin {
             );
         }
 
-        // Verify HMAC signature if present (defense-in-depth)
+        // HMAC signature verification (mandatory)
         $signature = $request->get_header('X-AutoSEO-Signature');
-        if ($signature) {
-            $content_type = $request->get_header('Content-Type') ?? '';
-            if (stripos($content_type, 'multipart/form-data') !== false) {
-                $params = $request->get_params();
-                unset($params['file']);
-                ksort($params);
-                $signing_payload = json_encode($params, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-            } else {
-                $signing_payload = $request->get_body();
-            }
+        if (empty($signature)) {
+            $query_params = $request->get_query_params();
+            $signature = isset($query_params['_autoseo_sig']) ? $query_params['_autoseo_sig'] : '';
+        }
 
-            $expected = hash_hmac('sha256', $signing_payload, $stored_api_key);
-            if (!hash_equals($expected, $signature)) {
-                $this->log_auth_failure('invalid_hmac_signature', $request);
-                return new WP_Error(
-                    'rest_forbidden',
-                    __('Invalid request signature', 'getautoseo-ai-content-publisher'),
-                    array('status' => 401)
-                );
-            }
+        if (empty($signature)) {
+            $this->log_auth_failure('missing_hmac_signature', $request);
+            return new WP_Error(
+                'rest_forbidden',
+                __('Request signature is required', 'getautoseo-ai-content-publisher'),
+                array('status' => 401)
+            );
+        }
+
+        $content_type = $request->get_header('Content-Type') ?? '';
+        if (stripos($content_type, 'multipart/form-data') !== false) {
+            $params = $request->get_params();
+            unset($params['file'], $params['_autoseo_sig']);
+            ksort($params);
+            $signing_payload = json_encode($params, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        } else {
+            $signing_payload = $request->get_body();
+        }
+
+        $expected = hash_hmac('sha256', $signing_payload, $stored_api_key);
+        if (!hash_equals($expected, $signature)) {
+            $this->log_auth_failure('invalid_hmac_signature', $request);
+            return new WP_Error(
+                'rest_forbidden',
+                __('Invalid request signature', 'getautoseo-ai-content-publisher'),
+                array('status' => 401)
+            );
         }
 
         // Rate limiting per endpoint
@@ -2014,6 +2012,62 @@ class AutoSEO_Plugin {
         }
 
         return true;
+    }
+
+    /**
+     * Extract the API bearer token from the request, trying multiple sources.
+     * Apache CGI/FastCGI often strips the Authorization header, so we check
+     * several fallback locations.
+     */
+    private function extract_api_token($request) {
+        // 1. Standard WP REST Request header (works when server passes it through)
+        $auth_header = $request->get_header('Authorization');
+        if (!empty($auth_header) && preg_match('/^Bearer\s+(.+)$/i', $auth_header, $matches)) {
+            return $matches[1];
+        }
+
+        // 2. Custom header fallback (never stripped by Apache)
+        $custom_key = $request->get_header('X-AutoSEO-API-Key');
+        if (!empty($custom_key)) {
+            return $custom_key;
+        }
+
+        // 3. REDIRECT_HTTP_AUTHORIZATION (set by some Apache RewriteRule configs)
+        if (!empty($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
+            $redirect_auth = $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
+            if (preg_match('/^Bearer\s+(.+)$/i', $redirect_auth, $matches)) {
+                return $matches[1];
+            }
+        }
+
+        // 4. HTTP_AUTHORIZATION directly from $_SERVER (some setups)
+        if (!empty($_SERVER['HTTP_AUTHORIZATION'])) {
+            $server_auth = $_SERVER['HTTP_AUTHORIZATION'];
+            if (preg_match('/^Bearer\s+(.+)$/i', $server_auth, $matches)) {
+                return $matches[1];
+            }
+        }
+
+        // 5. apache_request_headers() / getallheaders() as last resort
+        if (function_exists('getallheaders')) {
+            $all_headers = getallheaders();
+            if (is_array($all_headers)) {
+                foreach ($all_headers as $name => $value) {
+                    if (strcasecmp($name, 'Authorization') === 0 && preg_match('/^Bearer\s+(.+)$/i', $value, $matches)) {
+                        return $matches[1];
+                    }
+                }
+            }
+        }
+
+        // 6. POST body fallback — some hosting configs strip ALL headers
+        // (including custom X- headers). The POST body is never stripped.
+        $body_key = $request->get_param('autoseo_api_key');
+        if (!empty($body_key)) {
+            return $body_key;
+        }
+
+        return '';
     }
 
     /**
@@ -3204,6 +3258,13 @@ class AutoSEO_Plugin {
         // The in_the_loop() check prevents themes (e.g. Avada) from triggering
         // this filter in nav menus, related posts, footers, etc.
         if (!is_singular('post') || !in_the_loop() || !is_main_query()) {
+            return $content;
+        }
+
+        // Content-based guard: some themes (e.g. Avada with Fusion Builder)
+        // apply the_content filter in multiple rendering passes, bypassing the
+        // static guard below. Check the actual content to prevent duplicates.
+        if (strpos($content, 'autoseo-infographic-container') !== false) {
             return $content;
         }
 
