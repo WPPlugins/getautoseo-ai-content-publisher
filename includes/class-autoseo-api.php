@@ -10,6 +10,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/class-autoseo-publish-claim.php';
+
 class AutoSEO_API {
 
     /**
@@ -33,6 +35,15 @@ class AutoSEO_API {
     public function __construct() {
         $this->api_base_url = AUTOSEO_API_BASE_URL;
         $this->api_key = get_option('autoseo_api_key', '');
+    }
+
+    /**
+     * Use a key from the settings box instead of the saved option.
+     *
+     * @param string $api_key
+     */
+    public function set_api_key($api_key) {
+        $this->api_key = is_string($api_key) ? $api_key : '';
     }
 
     /**
@@ -81,15 +92,24 @@ class AutoSEO_API {
      * @param array|null $pushed_articles Articles pushed directly from the server (bypasses API call)
      * @return array|WP_Error
      */
-    public function sync_articles($force_resync = false, $pushed_articles = null, $deleted_article_ids = null) {
+    public function sync_articles($force_resync = false, $pushed_articles = null, $deleted_article_ids = null, $auto_publish = null, $publish_new_only = null) {
         global $wpdb;
 
         if (empty($this->api_key) && $pushed_articles === null) {
             return new WP_Error('no_api_key', __('API key is not configured', 'getautoseo-ai-content-publisher'));
         }
 
+        // Publishing a large article can take a long time on slow shared hosting.
+        // Without this, PHP kills the request mid-sync and the article never lands.
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(300);
+        }
+
         // Prevent concurrent sync operations (race condition → duplicate posts).
         // Uses a DB row lock: INSERT succeeds only for the first caller; others bail out.
+        // Pushes deliberately share this lock with pull syncs: letting them run side
+        // by side would let both create a post for the same article. A push that loses
+        // the race reports a conflict and AutoSEO retries it shortly.
         $lock_table = $wpdb->prefix . 'autoseo_settings';
         $lock_key   = 'sync_lock';
         $lock_value = time() . '|' . wp_generate_uuid4();
@@ -108,7 +128,9 @@ class AutoSEO_API {
             $should_clear = false;
             $lock_parts = explode('|', $existing_lock->setting_value, 2);
 
-            if (is_numeric($lock_parts[0]) && (time() - intval($lock_parts[0])) > $lock_max_age) {
+            if (is_numeric($lock_parts[0]) && abs(time() - intval($lock_parts[0])) > $lock_max_age) {
+                // abs() also catches locks stamped in the future by a skewed clock,
+                // which would otherwise never expire and block syncing permanently.
                 $should_clear = true;
                 $this->log_debug(sprintf(
                     'Clearing expired sync lock (age: %ds, max: %ds)',
@@ -135,23 +157,58 @@ class AutoSEO_API {
             $lock_value
         ));
 
-        if (!$lock_acquired) {
+        // Distinguish "someone else holds the lock" (INSERT IGNORE affected 0 rows)
+        // from "the lock query itself failed" (false — e.g. the settings table is
+        // missing). Treating a broken lock table as a held lock would silently
+        // disable syncing forever, so in that case we continue without a lock.
+        if ($lock_acquired === false) {
+            $this->log_debug('Sync lock unavailable (' . $wpdb->last_error . ') - continuing without a lock');
+            $lock_held = false;
+        } elseif (!$lock_acquired) {
             $this->log_debug('Sync skipped: another sync operation is already in progress');
             return array(
-                'success' => true,
-                'message' => __('Sync skipped: already in progress', 'getautoseo-ai-content-publisher'),
+                'success' => false,
+                'skipped' => true,
+                'message' => __('Sync skipped: another sync is already in progress', 'getautoseo-ai-content-publisher'),
                 'synced_count' => 0,
                 'errors' => array(),
             );
+        } else {
+            $lock_held = true;
+        }
+
+        // A PHP fatal error or an execution timeout aborts the request without
+        // running finally blocks, which used to strand the lock and block every
+        // later sync. Shutdown functions still run, so release it there too.
+        if ($lock_held) {
+            register_shutdown_function(array($this, 'release_sync_lock'), $lock_key, $lock_value);
         }
 
         try {
-            return $this->do_sync_articles($force_resync, $pushed_articles, $deleted_article_ids);
+            return $this->do_sync_articles($force_resync, $pushed_articles, $deleted_article_ids, $auto_publish, $publish_new_only);
         } finally {
-            // Release lock
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            $wpdb->delete($lock_table, array('setting_key' => $lock_key, 'setting_value' => $lock_value), array('%s', '%s'));
+            if ($lock_held) {
+                $this->release_sync_lock($lock_key, $lock_value);
+            }
         }
+    }
+
+    /**
+     * Release a sync lock row. Safe to call more than once: it only deletes the
+     * row this request created, so it can never release someone else's lock.
+     *
+     * @param string $lock_key   Lock row key
+     * @param string $lock_value Lock value owned by this request
+     */
+    public function release_sync_lock($lock_key, $lock_value) {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $wpdb->delete(
+            $wpdb->prefix . 'autoseo_settings',
+            array('setting_key' => $lock_key, 'setting_value' => $lock_value),
+            array('%s', '%s')
+        );
     }
 
     /**
@@ -161,7 +218,7 @@ class AutoSEO_API {
      * @param array|null $pushed_articles Articles pushed directly from the server (bypasses API call)
      * @return array|WP_Error
      */
-    private function do_sync_articles($force_resync = false, $pushed_articles = null, $deleted_article_ids_from_trigger = null) {
+    private function do_sync_articles($force_resync = false, $pushed_articles = null, $deleted_article_ids_from_trigger = null, $auto_publish_override = null, $publish_new_only = null) {
         global $wpdb;
 
         // In push mode, the server pushes images separately after articles are processed.
@@ -169,6 +226,15 @@ class AutoSEO_API {
         $is_push_mode = ($pushed_articles !== null && is_array($pushed_articles));
 
         $deleted_article_ids = is_array($deleted_article_ids_from_trigger) ? $deleted_article_ids_from_trigger : array();
+
+        // auto_publish: determines whether new articles should be published to WordPress
+        // or just stored in the sync table. Comes from either the API response (pull mode)
+        // or the trigger-sync request parameter (push mode).
+        $auto_publish = ($auto_publish_override !== null) ? $auto_publish_override : true;
+
+        if ($publish_new_only !== null) {
+            update_option('autoseo_publish_new_only', $publish_new_only ? '1' : '0', false);
+        }
 
         if ($is_push_mode) {
             $this->log_debug(sprintf('Processing %d pushed articles from server (no API call needed, images will be pushed separately)', count($pushed_articles)));
@@ -187,7 +253,7 @@ class AutoSEO_API {
                     'Authorization' => 'Bearer ' . $this->api_key,
                     'Content-Type' => 'application/json',
                     'X-AutoSEO-Plugin-Version' => AUTOSEO_VERSION,
-                    'X-WordPress-Site-URL' => site_url(),
+                    'X-WordPress-Site-URL' => home_url(),
                 ),
                 'timeout' => 30,
             ));
@@ -214,10 +280,28 @@ class AutoSEO_API {
                 ? $data['deleted_article_ids']
                 : array();
             $deleted_article_ids = array_unique(array_merge($deleted_article_ids, $api_deleted_ids));
+
+            // Server tells us whether auto-publish is enabled for this site
+            if (isset($data['auto_publish'])) {
+                $auto_publish = (bool) $data['auto_publish'];
+            }
+            if (array_key_exists('publish_new_only', $data)) {
+                update_option('autoseo_publish_new_only', !empty($data['publish_new_only']) ? '1' : '0', false);
+            }
         }
         $table_name = $wpdb->prefix . 'autoseo_articles';
         $synced_count = 0;
         $errors = array();
+
+        // Self-heal: if the articles table is missing (failed activation, DB
+        // restore, host migration, manual drop) every insert below would fail with
+        // "Table doesn't exist". Recreate it now so this sync can proceed instead
+        // of waiting for the hourly init-time schema check.
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table_name)) !== $table_name
+            && class_exists('AutoSEO_Plugin')) {
+            AutoSEO_Plugin::get_instance()->create_articles_table_if_missing();
+        }
 
         // Trash WordPress posts for articles deleted from the AutoSEO dashboard
         if (!empty($deleted_article_ids)) {
@@ -227,21 +311,76 @@ class AutoSEO_API {
         // Save sync time BEFORE processing to prevent timeout-induced loops.
         // If the plugin times out mid-processing, the next sync will use 'since'
         // and only fetch changed articles instead of re-fetching everything.
+        // When we deliberately defer articles below we roll this back, so the
+        // deferred ones are picked up again on the next run.
+        $previous_sync_time = get_option('autoseo_last_sync_time');
         update_option('autoseo_last_sync_time', current_time('c'));
 
-        // Recover articles stuck in 'publishing' status (process crashed mid-publish).
-        // Reset to 'pending' if they've been in 'publishing' for over 300 seconds.
-        // Increased from 60s to 300s to match sync lock timeout and prevent
-        // resetting articles while image downloads are still in progress.
+        // Stop before PHP does. A large backlog on slow hosting used to consume the
+        // whole request and get killed mid-article, so nothing was ever published.
+        // Deferred articles are simply picked up by the next sync.
+        $time_budget = (int) apply_filters('autoseo_sync_time_budget', 60, $is_push_mode);
+        $started_at = microtime(true);
+        $deferred_count = 0;
+
+        // Recover a publish that died before it created a WordPress post.
+        // synced_at is WordPress local time (current_time('mysql')). Compare it
+        // to a local cutoff. A UTC cutoff never matches on a site ahead of UTC,
+        // so the row stays 'publishing' forever.
+        // A 'published' row with no post_id cannot be claimed by the pending-only
+        // lock. Put it back to pending so this sync can publish it.
+        $stale_before_local = get_date_from_gmt(gmdate('Y-m-d H:i:s', time() - AutoSEO_Publish_Claim::STALE_SECONDS));
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $wpdb->query($wpdb->prepare(
-            "UPDATE {$table_name} SET status = 'pending' WHERE status = 'publishing' AND synced_at < %s",
-            gmdate('Y-m-d H:i:s', time() - 300)
+            "UPDATE {$table_name} SET status = 'pending'
+             WHERE status = 'publishing'
+             AND (synced_at IS NULL OR synced_at < %s)",
+            $stale_before_local
         ));
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $wpdb->query("UPDATE {$table_name} SET status = 'pending' WHERE status = 'published' AND (post_id IS NULL OR post_id = 0)");
 
         // Check if this is the first sync (no articles in table yet)
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table_name is safely constructed from $wpdb->prefix
         $is_first_sync = $wpdb->get_var("SELECT COUNT(*) FROM {$table_name}") == 0;
+
+        // Catch permalink structure changes made outside the normal settings UI
+        // (CLI/imports/security plugins) and the first run after a plugin upgrade.
+        // The settings hook schedules a scan too, but sync is a reliable fallback
+        // because it runs on every connected site.
+        //
+        // IMPORTANT: we only DETECT and SCHEDULE here. The actual rescan reports
+        // one webhook per published post, and send_webhook() is a blocking 15s
+        // request. Running it inline would fire N blocking calls during this sync
+        // request and time out on sites with many posts. Instead we defer to the
+        // background wp-cron handler (autoseo_rescan_published_urls), which works
+        // through posts in small batches and reschedules itself until done.
+        $current_permalink_structure = (string) get_option('permalink_structure', '');
+        $last_permalink_structure = get_option('autoseo_last_permalink_structure', null);
+        $permalink_uninitialized = ($last_permalink_structure === null || $last_permalink_structure === false);
+
+        if ($permalink_uninitialized || (string) $last_permalink_structure !== $current_permalink_structure) {
+            // Only start a fresh rescan if one isn't already pending for this exact
+            // structure. This preserves the background cursor (autoseo_permalink_rescan_after_id)
+            // so frequent syncs don't restart the scan from the beginning. We deliberately
+            // do NOT update autoseo_last_permalink_structure here: leaving it stale means
+            // sync keeps re-scheduling the cron (a retry safety net for sites whose wp-cron
+            // is unreliable), and the cron sets the baseline once it finishes cleanly.
+            $pending_permalink_structure = get_option('autoseo_pending_permalink_structure', null);
+            if ((string) $pending_permalink_structure !== $current_permalink_structure) {
+                update_option('autoseo_pending_permalink_structure', $current_permalink_structure, false);
+                update_option('autoseo_permalink_rescan_after_id', 0, false);
+            }
+
+            if (!wp_next_scheduled('autoseo_rescan_published_urls')) {
+                wp_schedule_single_event(time() + 30, 'autoseo_rescan_published_urls');
+            }
+
+            $this->log_debug(sprintf(
+                'Permalink structure %s during sync; scheduled background published URL rescan',
+                $permalink_uninitialized ? 'baseline initialization' : 'change detected'
+            ));
+        }
 
         // Pre-check column existence so INSERT/UPDATE never references
         // a column the local DB table doesn't have yet (handles upgrades
@@ -251,18 +390,37 @@ class AutoSEO_API {
             "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
             'language'
         )));
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $has_source_article_id_col = !empty($wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'source_article_id'
+        )));
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        $has_slug_col = !empty($wpdb->get_results($wpdb->prepare(
+            "SHOW COLUMNS FROM " . esc_sql($table_name) . " LIKE %s",
+            'slug'
+        )));
 
         AutoSEO_Publisher::start_batch();
 
         try {
 
         foreach ($articles as $article) {
+            // Never defer a directed push: the server sends only the articles it
+            // specifically needs published, and there is no later run to catch them.
+            if (!$is_push_mode && $time_budget > 0 && (microtime(true) - $started_at) > $time_budget) {
+                $deferred_count++;
+                continue;
+            }
+
             try {
                 // Validate required fields
                 if (empty($article['id']) || empty($article['title'])) {
                     $errors[] = __('Article missing required fields (id or title)', 'getautoseo-ai-content-publisher');
                     continue;
                 }
+
+                AutoSEO_Publisher::remember_previous_body_fingerprints($article);
 
                 // Pre-compute previous_article_ids JSON for storage
                 $previous_article_ids_json = null;
@@ -390,6 +548,12 @@ class AutoSEO_API {
                             if ($has_language_col) {
                                 $linked_data['language'] = $article['language'] ?? null;
                             }
+                            if ($has_source_article_id_col) {
+                                $linked_data['source_article_id'] = $article['source_article_id'] ?? null;
+                            }
+                            if ($has_slug_col) {
+                                $linked_data['slug'] = $this->sanitize_for_db($article['slug'] ?? null);
+                            }
                             $linked_formats = array_fill(0, count($linked_data), '%s');
                             $linked_formats[1] = '%d'; // post_id
                             $wpdb->insert($table_name, $linked_data, $linked_formats);
@@ -420,10 +584,11 @@ class AutoSEO_API {
                     }
                 }
 
-                // Skip articles that were trashed by the WordPress user.
-                // They stay in 'trashed' status until explicitly re-published
-                // from the AutoSEO dashboard (which would reset them to 'pending').
-                if ($existing && $existing->status === 'trashed') {
+                // Articles trashed by the WordPress user should not be published
+                // again during normal sync. In push mode, still refresh the local
+                // copy so dashboard edits are ready if the user later republishes.
+                $should_keep_trashed = $existing && $existing->status === 'trashed';
+                if ($should_keep_trashed && !$is_push_mode) {
                     $this->log_debug(sprintf(
                         'Skipping trashed article "%s" (trashed by WordPress user)',
                         $article['title']
@@ -432,9 +597,46 @@ class AutoSEO_API {
                     continue;
                 }
 
-                // Check if article already published to WordPress (has a post_id)
-                // Also treat 'publishing' status as already-in-progress to avoid race conditions
-                $is_already_published = $existing && (!empty($existing->post_id) || $existing->status === 'publishing');
+                // A publish that started recently, and has no post yet, is in progress.
+                // Leave that row alone. Do not rewrite it to 'published'.
+                // 'publishing' or 'published' with no post, after the fresh window,
+                // is stuck. The recovery query above already put those back to pending.
+                $publishing_is_fresh = false;
+                if ($existing && $existing->status === 'publishing') {
+                    $synced_at_utc = !empty($existing->synced_at) ? strtotime(get_gmt_from_date($existing->synced_at)) : 0;
+                    $publishing_is_fresh = AutoSEO_Publish_Claim::publishing_is_fresh($synced_at_utc);
+                }
+                if ($existing
+                    && $existing->status === 'publishing'
+                    && $publishing_is_fresh
+                    && !AutoSEO_Publish_Claim::has_post_link($existing->post_id)
+                ) {
+                    $this->log_debug(sprintf(
+                        'Article "%s" is still being published (lock is under %d seconds old)',
+                        $article['title'],
+                        AutoSEO_Publish_Claim::STALE_SECONDS
+                    ));
+                    if ($auto_publish) {
+                        $errors[] = sprintf(
+                            /* translators: 1: article title, 2: error message */
+                            __('Failed to publish article "%1$s": %2$s', 'getautoseo-ai-content-publisher'),
+                            $article['title'],
+                            __('Article already being published by another process', 'getautoseo-ai-content-publisher')
+                        );
+                    }
+                    continue;
+                }
+
+                // A linked WordPress post means the article is already on the site.
+                // A 'publishing' row is in progress only while it is fresh and has
+                // no post. That case continued above, so it is not claimed again here.
+                $is_already_published = $existing
+                    && !$should_keep_trashed
+                    && AutoSEO_Publish_Claim::sync_treats_row_as_published(
+                        $existing->status,
+                        $existing->post_id,
+                        $publishing_is_fresh
+                    );
                 
                 // Prepare article data
                 // If already published, keep 'published' status to avoid re-triggering publish_article()
@@ -466,7 +668,7 @@ class AutoSEO_API {
                     'hero_image_alt' => $this->sanitize_for_db($article['hero_image_alt'] ?? null),
                     'infographic_html' => $this->sanitize_for_db($article['infographic_html'] ?? null),
                     'infographic_image_url' => $article['infographic_image_url'] ?? null,
-                    'status' => $is_already_published ? 'published' : 'pending',
+                    'status' => $should_keep_trashed ? 'trashed' : ($is_already_published ? 'published' : 'pending'),
                     'synced_at' => current_time('mysql'),
                     'intended_published_at' => $intended_published_at,
                     'faq_schema' => isset($article['faq_schema']) ? wp_json_encode($article['faq_schema']) : null,
@@ -474,6 +676,12 @@ class AutoSEO_API {
                 );
                 if ($has_language_col) {
                     $article_data['language'] = $article['language'] ?? null;
+                }
+                if ($has_source_article_id_col) {
+                    $article_data['source_article_id'] = $article['source_article_id'] ?? null;
+                }
+                if ($has_slug_col) {
+                    $article_data['slug'] = $this->sanitize_for_db($article['slug'] ?? null);
                 }
 
                 if ($existing) {
@@ -501,6 +709,15 @@ class AutoSEO_API {
                         $errors[] = sprintf('Database update failed for article "%s": %s', $article['title'], $wpdb->last_error);
                         continue;
                     }
+
+                    if ($should_keep_trashed) {
+                        $this->log_debug(sprintf(
+                            'Updated local copy for trashed article "%s" without republishing',
+                            $article['title']
+                        ));
+                        $synced_count++;
+                        continue;
+                    }
                     
                     // If already published, check that the WP post is still alive,
                     // then update it only if content has changed.
@@ -508,7 +725,23 @@ class AutoSEO_API {
                         // FIRST: verify the WordPress post still exists and isn't trashed.
                         // This must run before the skip-unchanged check, otherwise trashed
                         // posts are never detected and the article stays in limbo forever.
+                        // Use a direct DB query alongside get_post() to bypass WP's object
+                        // cache which can return stale data for deleted/phantom posts.
                         $wp_post = get_post($existing->post_id);
+                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                        $db_post_status = $wpdb->get_var($wpdb->prepare(
+                            "SELECT post_status FROM {$wpdb->posts} WHERE ID = %d AND post_type = 'post' LIMIT 1",
+                            $existing->post_id
+                        ));
+                        if (!$db_post_status) {
+                            $wp_post = null;
+                            wp_cache_delete($existing->post_id, 'posts');
+                        } elseif ($db_post_status === 'trash') {
+                            $wp_post = get_post($existing->post_id);
+                            if ($wp_post) {
+                                $wp_post->post_status = 'trash';
+                            }
+                        }
                         if (!$wp_post || $wp_post->post_status === 'trash') {
                             // Before declaring this article trashed, fall back to a meta
                             // lookup by _autoseo_article_id. The sync table's post_id can
@@ -555,33 +788,74 @@ class AutoSEO_API {
                                 $wp_post = $alive_post;
                                 // Fall through to the normal update path below.
                             } else {
-                                // Genuinely trashed or deleted — no live post carries this
-                                // autoseo_id. Respect that decision: mark as trashed in our
-                                // table and notify AutoSEO so the dashboard reflects the
-                                // correct state. Do NOT republish — if the user wants it
-                                // back they can restore from trash or re-publish from the
-                                // AutoSEO dashboard.
-                                $this->log_debug(sprintf(
-                                    'WordPress post %s for article "%s" was trashed/deleted and no live replacement exists, marking as trashed',
-                                    $existing->post_id ?? 'null',
-                                    $article['title']
-                                ));
-                                $wpdb->update(
-                                    $table_name,
-                                    array('post_id' => null, 'status' => 'trashed'),
-                                    array('id' => $existing->id),
-                                    array('%s', '%s'),
-                                    array('%d')
-                                );
+                                // WP post genuinely deleted — no live post carries this autoseo_id.
+                                $current_recreate_count = isset($existing->recreate_count) ? (int) $existing->recreate_count : 0;
 
-                                $this->send_webhook('article_trashed', array(
-                                    'article_id' => $article['id'],
-                                ));
+                                if ($current_recreate_count < 2) {
+                                    // Auto-recover: reset to pending so the article is
+                                    // republished in this same sync cycle. This handles
+                                    // accidental deletions, security-plugin cleanup, and
+                                    // sites where Cloudflare blocks our push sync so we
+                                    // can't force-republish from the server.
+                                    $this->log_debug(sprintf(
+                                        'WordPress post %s for article "%s" was deleted, auto-recreating (attempt %d/2)',
+                                        $existing->post_id ?? 'null',
+                                        $article['title'],
+                                        $current_recreate_count + 1
+                                    ));
 
-                                $synced_count++;
-                                continue;
+                                    // Split into two updates: core fields first (always
+                                    // succeed), then recreate_count separately (column may
+                                    // not exist yet on older schemas — prevents the entire
+                                    // UPDATE from failing).
+                                    $wpdb->update(
+                                        $table_name,
+                                        array('post_id' => null, 'status' => 'pending'),
+                                        array('id' => $existing->id),
+                                        array('%s', '%s'),
+                                        array('%d')
+                                    );
+                                    $wpdb->update(
+                                        $table_name,
+                                        array('recreate_count' => $current_recreate_count + 1),
+                                        array('id' => $existing->id),
+                                        array('%d'),
+                                        array('%d')
+                                    );
+
+                                    $article_data['status'] = 'pending';
+                                    // Fall through to the auto-publish block below.
+                                } else {
+                                    // Already auto-recreated twice — treat as deliberate
+                                    // deletion. Mark as trashed and notify AutoSEO.
+                                    $this->log_debug(sprintf(
+                                        'WordPress post %s for article "%s" was deleted again after %d auto-recreations, marking as trashed',
+                                        $existing->post_id ?? 'null',
+                                        $article['title'],
+                                        $current_recreate_count
+                                    ));
+                                    $wpdb->update(
+                                        $table_name,
+                                        array('post_id' => null, 'status' => 'trashed'),
+                                        array('id' => $existing->id),
+                                        array('%s', '%s'),
+                                        array('%d')
+                                    );
+
+                                    $this->send_webhook('article_trashed', array(
+                                        'article_id' => $article['id'],
+                                    ));
+
+                                    $synced_count++;
+                                    continue;
+                                }
                             }
                         }
+
+                        if ($article_data['status'] === 'pending') {
+                            // Auto-recreate path: skip the alive-post update logic
+                            // and fall through to the auto-publish block below.
+                        } else {
 
                         // At this point $wp_post is alive (either from the sync table's
                         // post_id or re-linked via the meta-based fallback above).
@@ -594,7 +868,79 @@ class AutoSEO_API {
                         $api_updated_at = !empty($article['updated_at']) ? strtotime($article['updated_at']) : 0;
                         $synced_at_utc = !empty($existing->synced_at) ? strtotime(get_gmt_from_date($existing->synced_at)) : 0;
 
-                        if ($api_updated_at > 0 && $synced_at_utc > 0 && $api_updated_at <= $synced_at_utc) {
+                        $missing_assets = false;
+                        if (!$is_push_mode) {
+                            if (!empty($article['hero_image_url']) && !has_post_thumbnail($wp_post->ID)) {
+                                $missing_assets = true;
+                                $this->log_debug(sprintf(
+                                    'Article "%s" is unchanged but missing its hero image - retrying asset download',
+                                    $article['title']
+                                ));
+                            }
+                            if (!empty($article['infographic_image_url']) && !get_post_meta($wp_post->ID, '_autoseo_infographic_image_id', true)) {
+                                $missing_assets = true;
+                                $this->log_debug(sprintf(
+                                    'Article "%s" is unchanged but missing its infographic image - retrying asset download',
+                                    $article['title']
+                                ));
+                            }
+                        }
+
+                        // FAQ schema is stored separately from post content, so a post can
+                        // look up-to-date while its JSON-LD meta is missing or damaged.
+                        // WordPress strips one backslash on update_post_meta(), which turns
+                        // \u2019 into the letters u2019. Rewrite the meta from the API
+                        // payload when the stored text does not match. Do not force a full
+                        // content refresh: that turned every affected post into a slow
+                        // rewrite, and on slow hosts the sync ran out of time.
+                        if (!empty($article['faq_schema'])) {
+                            if (AutoSEO_Publisher::save_faq_schema_meta($wp_post->ID, $article['faq_schema'])) {
+                                $this->log_debug(sprintf(
+                                    'Repaired FAQ schema meta for article "%s" without rewriting the post',
+                                    $article['title']
+                                ));
+                            }
+                        } elseif (array_key_exists('faq_schema', $article)) {
+                            delete_post_meta($wp_post->ID, '_autoseo_faq_schema');
+                        }
+
+                        $force_content_update = !empty($article['force_content_update']);
+                        $replace_wordpress_body = !empty($article['replace_wordpress_body']);
+                        $wordpress_body_owned = AutoSEO_Publisher::wordpress_body_is_owned($wp_post->ID);
+
+                        // Older syncs can leave markdown/plain text in post_content while the
+                        // API now sends proper HTML with paragraph tags. Re-push when the
+                        // stored post is missing paragraphs but incoming content has them.
+                        // A body the user saved in WordPress is left as they saved it.
+                        $stored_has_paragraphs = (bool) preg_match('/<p\b/i', $wp_post->post_content);
+                        $incoming_has_paragraphs = (bool) preg_match('/<p\b/i', $article['content'] ?? '');
+                        $needs_paragraph_repair = !$wordpress_body_owned
+                            && $incoming_has_paragraphs
+                            && !$stored_has_paragraphs
+                            && preg_match('/<(h[1-6]|div|ul|ol)\b/i', $wp_post->post_content);
+
+                        if ($needs_paragraph_repair) {
+                            $force_content_update = true;
+                            $this->log_debug(sprintf(
+                                'Article "%s" stored without paragraph tags — forcing content refresh',
+                                $article['title']
+                            ));
+                        }
+
+                        if ($api_updated_at > 0
+                            && $synced_at_utc > 0
+                            && $api_updated_at <= $synced_at_utc
+                            && !$missing_assets
+                            && !$force_content_update
+                            && !$replace_wordpress_body
+                        ) {
+                            // Content is unchanged, but a later image save can replace
+                            // tags. Apply the AutoSEO tag list without rewriting the post.
+                            // Tags the user changed in WordPress stay as they saved them.
+                            if (!empty($article['wordpress_tags']) && !get_post_meta($wp_post->ID, '_autoseo_manual_tags_override', true)) {
+                                AutoSEO_Publisher::sync_tags_if_different($wp_post->ID, $article['wordpress_tags']);
+                            }
+
                             if ($needs_url_confirmation) {
                                 $publisher = new AutoSEO_Publisher();
                                 $published_url = $publisher->get_post_permalink($wp_post->ID);
@@ -632,6 +978,13 @@ class AutoSEO_API {
                             "SELECT * FROM {$table_name} WHERE id = %d",
                             $existing->id
                         ));
+                        if ($refreshed_article) {
+                            $refreshed_article->force_content_update = $force_content_update;
+                            $refreshed_article->replace_wordpress_body = $replace_wordpress_body;
+                            $refreshed_article->backlink_urls = (isset($article['backlink_urls']) && is_array($article['backlink_urls']))
+                                ? $article['backlink_urls']
+                                : array();
+                        }
                         $update_result = $publisher->update_existing_article($existing->id, $refreshed_article, $wp_post, $skip_webhook, $is_push_mode);
                         if (!is_wp_error($update_result)) {
                             // In push mode, images are pushed separately by the server
@@ -685,6 +1038,8 @@ class AutoSEO_API {
                                 $update_result->get_error_message()
                             );
                         }
+
+                        } // end alive-post update path
                     }
                 } else {
                     // Insert new article
@@ -708,7 +1063,8 @@ class AutoSEO_API {
                 }
 
                 // Auto-publish NEW articles (not already published ones)
-                if ($article_data['status'] === 'pending') {
+                // Only publish if the site has auto_publish enabled
+                if ($article_data['status'] === 'pending' && $auto_publish) {
                     $article_table_id = $existing ? $existing->id : $wpdb->insert_id;
                     
                     $publisher = new AutoSEO_Publisher();
@@ -724,6 +1080,12 @@ class AutoSEO_API {
                             $publish_result->get_error_message()
                         );
                     }
+                } elseif ($article_data['status'] === 'pending' && !$auto_publish) {
+                    $synced_count++;
+                    $this->log_debug(sprintf(
+                        'Article "%s" synced but not published (auto_publish disabled)',
+                        $article['title']
+                    ));
                 }
 
             } catch (Exception $e) {
@@ -747,6 +1109,21 @@ class AutoSEO_API {
             $this->log_debug(sprintf('Sent batched webhook for %d articles', count($batched_webhooks)));
         }
 
+        if ($deferred_count > 0) {
+            // Rewind the cursor so the deferred articles are fetched again next run.
+            if ($previous_sync_time) {
+                update_option('autoseo_last_sync_time', $previous_sync_time);
+            } else {
+                delete_option('autoseo_last_sync_time');
+            }
+
+            $this->log_debug(sprintf(
+                'Deferred %d article(s) to the next sync after %ds time budget',
+                $deferred_count,
+                $time_budget
+            ));
+        }
+
         return array(
             'success' => true,
             'message' => sprintf(
@@ -755,6 +1132,7 @@ class AutoSEO_API {
                 $synced_count
             ),
             'synced_count' => $synced_count,
+            'deferred_count' => $deferred_count,
             'errors' => $errors,
         );
     }
@@ -858,9 +1236,10 @@ class AutoSEO_API {
      * 
      * @param string $event Event name
      * @param array $data Event data
+     * @param bool $blocking False sends without waiting for the response
      * @return bool|WP_Error
      */
-    public function send_webhook($event, $data = array()) {
+    public function send_webhook($event, $data = array(), $blocking = true) {
         if (empty($this->api_key)) {
             return new WP_Error('no_api_key', __('API key is not configured', 'getautoseo-ai-content-publisher'));
         }
@@ -886,7 +1265,7 @@ class AutoSEO_API {
             'event' => $event,
             'data' => $data,
             'timestamp' => current_time('c'),
-            'wordpress_site_url' => site_url(),
+            'wordpress_site_url' => home_url(),
         );
 
         $json_body = wp_json_encode($payload);
@@ -900,12 +1279,17 @@ class AutoSEO_API {
                 'X-AutoSEO-Signature' => $signature,
             ),
             'body' => $json_body,
-            'timeout' => 15,
+            'timeout' => $blocking ? 15 : 1,
+            'blocking' => (bool) $blocking,
         ));
 
         if (is_wp_error($response)) {
             $this->log_debug('Webhook send failed: ' . $response->get_error_message());
             return $response;
+        }
+
+        if (!$blocking) {
+            return true;
         }
 
         $status_code = wp_remote_retrieve_response_code($response);

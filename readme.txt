@@ -4,7 +4,7 @@ Tags: seo, ai, content, automation, articles
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.3.70
+Stable tag: 1.3.132
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -111,6 +111,153 @@ Yes, all communication with the AutoSEO API uses secure HTTPS connections and au
 4. Article Preview - Review content before publishing
 
 == Changelog ==
+
+= 1.3.132 =
+* A fix AutoSEO makes to an older article now reaches WordPress. Before, the plugin could mistake AutoSEO's own change (a corrected link, a new backlink, a refreshed section) for an edit you made in WordPress, keep the old text, and mark the article as edited. Posts you really edited in WordPress still keep your version.
+* Articles that were marked as edited this way are cleared on the next update from AutoSEO when the WordPress text is still an AutoSEO version.
+
+= 1.3.131 =
+* Table of contents links always point to the post's current address, also after the post's URL changed (for example when a rewrite gave it a new title). Before, they could still point to the old address and go through a redirect.
+
+= 1.3.130 =
+* AutoSEO's weekly Site Health check can ask the plugin for your WordPress, PHP and plugin versions, and whether private files (like .env, wp-config backups or the debug log), your user list or XML-RPC are open to visitors. The plugin checks this inside your site and sends back only yes/no answers and version numbers, never file contents or user names. Your site no longer gets requests for those files from outside.
+
+= 1.3.129 =
+* When AutoSEO rewrites an article with a new title, the hero image and infographic alt text follow the new title. Alt text you wrote in WordPress stays.
+
+= 1.3.128 =
+* A publish that stops halfway no longer blocks the article. The next sync publishes it again when it is not already live on your site.
+* A date you set on a post in WordPress stays on that post. A later sync or rewrite does not change it.
+* A post you schedule, or save as a draft, stays that way. AutoSEO does not publish it on the next sync.
+* A date you change in AutoSEO still updates a post when you have not set your own date in WordPress.
+
+= 1.3.127 =
+* Table of contents links go straight to the section. Links in older posts no longer pass through a redirect, so clicks don't reload the page and SEO tools stop reporting "links to redirects".
+
+= 1.3.126 =
+* Your own edits in WordPress stay safe. When you connect AutoSEO, it no longer replaces a post you changed in WordPress. Click "Use the AutoSEO version" in AutoSEO when you want the AutoSEO text back.
+* New option: only add new articles to WordPress. AutoSEO then leaves your existing posts alone.
+
+= 1.3.125 =
+* Infographics in your articles stay sharp. A tall infographic is no longer shrunk and then stretched on the page. Articles you already published use the full image too.
+
+= 1.3.124 =
+* Test API Connection checks the key in the box, then saves that key when the test works. You do not have to click Save Settings first.
+* A new API key starts article sync again right away. The plugin does not wait up to an hour after you replace a key.
+
+= 1.3.123 =
+* Key takeaways and the table of contents now stay in the same column as the rest of the article. On block themes such as Blocksy, those two blocks no longer stretch to the full width of the page.
+
+= 1.3.122 =
+* Backlinks now reach articles you edited in WordPress more often. The link text is found even when its case, spacing, quotes, or bold and italic formatting changed.
+* Divi and WPBakery posts now get backlinks placed in your saved text. For other page builders, AutoSEO is told which links are missing and moves them to another article. Your edits stay as you saved them.
+
+= 1.3.121 =
+* A featured image you set in WordPress stays in place when AutoSEO syncs an article or adds a backlink. AutoSEO uploads its own hero image again only when you choose Use the AutoSEO version.
+
+= 1.3.120 =
+* The unbranded plugin (Visibly and white-label) now checks getautoseo.com for updates, so WordPress can show Update Now. The WordPress.org plugin is unchanged.
+
+= 1.3.119 =
+* A publication date you change in the AutoSEO dashboard now reaches posts you edited in WordPress or built with a page builder. Before, the new date was applied only to posts AutoSEO still fully managed.
+
+= 1.3.118 =
+* When you edit an article in WordPress, AutoSEO keeps that body, title, and those tags. A later sync does not replace the article. Choose Use the AutoSEO version in the article page when you want the AutoSEO article to go live instead.
+* A later sync updates the author box, disclaimer, and call-to-action button inside your version only when you did not change them. A block you edited or deleted stays as you left it.
+* Opening and saving an article without changing the text no longer counts as an edit.
+* A backlink is added inside your WordPress article when the original sentence is still there. When that sentence is gone, the article page says the link was not added.
+
+= 1.3.117 =
+* When you edit an article title soon after it is published, the WordPress URL changes to match the new title. This includes posts edited with a page builder. The old URL redirects to the new one.
+
+= 1.3.116 =
+* FIXED: WordPress post tags from AutoSEO are applied again when a later image save replaces them. The next sync also restores tags on posts that already lost them, without rewriting the article.
+
+= 1.3.115 =
+* FIXED: Updates from AutoSEO no longer overwrite an SEO title or meta description you set in Yoast, Rank Math, SEOPress, All in One SEO or SmartCrawl. AutoSEO only fills these fields when they are empty or still hold the value AutoSEO wrote.
+* FIXED: When you remove the FAQ section from an article, its FAQ structured data is removed from the page too.
+
+= 1.3.114 =
+* FIXED: FAQ answers that Google reads now keep apostrophes and quotation marks. They no longer show the letters u2019 or u201c. When you update the plugin, articles that already have this error are corrected.
+
+= 1.3.113 =
+* FIXED: A public check of /wp-json/autoseo/v1/handshake no longer returns HTTP 403. SEO audit tools were reading that 403 as a blocked REST API and then reporting a false noindex. The real AutoSEO verification still requires its one-time token.
+
+= 1.3.112 =
+* NEW: Google can now always find your sitemap. If robots.txt does not list a sitemap, the plugin adds your existing one (Yoast, Rank Math, All in One SEO, SEOPress, The SEO Framework, Jetpack, Google XML Sitemaps, or the WordPress sitemap). If your site has no sitemap, the plugin makes one with all your public posts, pages and categories at /content-sitemap.xml and lists it. A robots.txt file on the server is changed only when it is writable, inside a marked block that is removed when you deactivate the plugin.
+
+= 1.3.111 =
+* FIXED: The author line now follows the site language. A German site shows "Artikel von" in the author box and "von:" on blog lists. It no longer stays in English as "Article by" or "by:".
+
+= 1.3.109 =
+* FIXED: German letters in post URLs (ä ö ü Ä Ö Ü ß) are now converted to ae/oe/ue/ss instead of being dropped when WordPress builds the permalink.
+
+= 1.3.108 =
+* FIXED: On some themes (DesignThemes LMS "load more" / first-post-div + all-post-div), the live article repeated the same paragraphs and images many times while the AutoSEO Content Calendar stayed correct. The theme clones the full WordPress post body into extra page wrappers. The plugin now removes those duplicate wrappers on the public page. It does not change stored article content.
+
+= 1.3.106 =
+* FIXED: Plugin could cause HTTP 500 status on public blog post pages while the page HTML still rendered. The output-buffer callback ran a Unicode regex on the full page HTML, which exhausted the PCRE JIT stack on large pages and emitted a PHP Warning that certain servers (LiteSpeed, strict PHP-FPM configs) escalated to a 500 response.
+* FIXED: All `the_content` filter callbacks now guard against null propagation — a PCRE failure in one filter no longer cascades null through subsequent filters.
+* FIXED: The theme-fallback output buffer now flushes explicitly before PHP shutdown, preventing late warnings from affecting the HTTP status code.
+
+= 1.3.105 =
+* FIXED: Some live articles opened as a blank white page (no header, no menus, no article) after 1.3.104. The theme-fallback repair now leaves the page alone when the article is already visible, and it can no longer wipe the HTML if a regex or cache plugin fails.
+
+= 1.3.104 =
+* FIXED: Articles could show as live in AutoSEO but appear empty on the website when the theme reads Advanced Custom Fields (or a similar brick/flexible layout) instead of the WordPress post body. The plugin now copies content into empty ACF fields when possible, keeps the WordPress content editor visible for AutoSEO posts, and injects the article into empty theme containers so the live page shows the full text.
+
+= 1.3.103 =
+* FIXED: Syncing could fail forever with "Table 'wp_autoseo_articles' doesn't exist" if the plugin's article table went missing (a failed activation, a database restore, or a host migration). The table now rebuilds itself automatically, so articles start syncing again without a reinstall.
+
+= 1.3.102 =
+* FIXED: Syncing could stop indefinitely after an interrupted sync. The lock left behind is now released automatically, and any lock stranded by an earlier version is cleared on update.
+* FIXED: A skipped sync is no longer reported as a successful one, so "Sync Now" and AutoSEO tell you when nothing was published instead of appearing to work.
+* FIXED: Restoring missing FAQ structured data no longer rewrites the whole article, which could use up the available time on slower hosting before new articles were published.
+* IMPROVED: Large sync backlogs are now spread across several runs instead of trying to finish in one, and AutoSEO retries an article automatically when a sync was already running.
+
+= 1.3.101 =
+* IMPROVED: Increased the authenticated AutoSEO sync request limit to handle short publishing bursts without interrupting syncs.
+
+= 1.3.99 =
+* FIXED: Published AutoSEO articles missing FAQ structured-data metadata are now refreshed during sync, restoring their FAQPage JSON-LD without changing the article body.
+
+= 1.3.98 =
+* FIXED: AutoSEO no longer forces light backgrounds, borders, padding, or spacing onto Key Takeaways and Table of Contents blocks, allowing each WordPress theme to control their appearance.
+* FIXED: Manually edited and page-builder articles no longer receive a second runtime infographic when the user has cropped, replaced, or positioned the original image.
+
+= 1.3.97 =
+* FIXED: Eliminated recurring MySQL "Deadlock found when trying to get lock" errors that could fill the site error log on high-traffic sites. The plugin's hourly schema check no longer relies on an expiring transient (which auto-deleted the same option rows on every request and let concurrent requests collide); it now uses a lightweight cached timestamp instead. No impact on publishing or content.
+* FIXED: Polylang exposes a WPML-compatible `icl_object_id()` function, which previously caused AutoSEO to use the WPML integration instead of Polylang’s native API. Translated posts now receive their configured Polylang language and publish under the appropriate language URL, such as `/de/`.
+
+= 1.3.96 =
+* ADDED: Polylang support. Translated articles are now assigned the correct language and linked to their source-language post, so they publish under the right language directory (e.g. /de/) with proper hreflang and language-switcher links instead of landing in the primary/default language section. WPML sites continue to work as before.
+
+= 1.3.95 =
+* FIXED: Key Takeaways headings could render as vertical text in some WordPress themes after recent article formatting changes. Legacy anchor-wrapped headings are now normalized at render time, and frontend CSS ensures horizontal layout for Key Takeaways and Table of Contents blocks.
+
+= 1.3.93 =
+* FIXED: Explicit force republish can now refresh stale AutoSEO-managed post bodies that were blocked by page-builder metadata, so updated author boxes and social links can be pushed to older posts.
+
+= 1.3.92 =
+* FIXED: Test Connection now validates the saved API key against the AutoSEO API instead of always showing success.
+* IMPROVED: A successful connection test now starts the initial fast sync schedule so new installs begin pulling articles promptly.
+
+= 1.3.89 =
+* FIXED: Articles published to sites using the Enfold theme could appear blank on the front end. The Advanced Layout Builder was being flagged active without any layout data, so the theme rendered nothing instead of the article. The plugin now clears empty Enfold layout meta so posts display correctly, while still preserving real layouts created by users.
+* IMPROVED: Articles previously stored without paragraph formatting are automatically refreshed with properly formatted content on the next sync.
+
+= 1.3.79 =
+* FIXED: WordPress subdirectory installs now report the public site URL for sync and verification, preventing 404 errors when publishing articles.
+
+= 1.3.74 =
+* FIXED: YouTube video embeds now display at full responsive size instead of being tiny (WordPress KSES was stripping inline positioning styles)
+
+= 1.3.73 =
+* FIXED: Unchanged articles now retry missing hero image and infographic downloads instead of skipping forever after a failed first download.
+
+= 1.3.71 =
+* FIXED: Author box social link SVG icons could be stripped when saving an AutoSEO article from the WordPress admin editor (e.g. to add a Rank Math meta title). Content protection now guards against all save paths (Classic Editor, REST API, AJAX), not just the Classic Editor form submission.
+* FIXED: User edits made with page builders (Elementor, Divi, WPBakery, Beaver Builder, Brizy, Oxygen) are no longer overwritten when the plugin re-syncs articles. The plugin now detects active page-builder data and preserves user content while still updating SEO metadata and tags.
 
 = 1.3.69 =
 * FIXED: Duplicate og:/twitter: meta tags on articles when SEOPress, AIOSEO, or The SEO Framework was active. The plugin previously only detected Yoast and Rank Math, so sites using other SEO plugins emitted two sets of social meta tags.

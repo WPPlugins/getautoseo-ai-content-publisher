@@ -44,6 +44,94 @@
     margin-bottom: 1rem;
 }
 
+/* Responsive YouTube embed wrapper (inline styles get stripped by KSES) */
+.youtube-embed {
+    position: relative;
+    padding-bottom: 56.25%;
+    height: 0;
+    overflow: hidden;
+    max-width: 100%;
+    margin: 1.5em 0;
+}
+
+.youtube-embed iframe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+}
+
+/*
+ * Key Takeaways and Table of Contents — structural fixes only.
+ * Visual styling belongs to the active theme so dark and custom designs are
+ * never replaced by AutoSEO backgrounds, borders, padding, or spacing.
+ *
+ * Do not set width or max-width on these blocks or their headings.
+ * Block themes constrain each direct child of .is-layout-constrained with
+ * max-width: var(--wp--style--global--content-size) and auto side margins.
+ * That rule is inside :where(), so its specificity is (0, 1, 0). A width or
+ * max-width here (0, 2, 0) or on the headings (0, 3, 1) wins and stretches
+ * the two blocks to the full entry width, out of the centered column.
+ * writing-mode and display stay at this specificity so vertical-text themes
+ * still render these sections as normal horizontal blocks.
+ */
+.autoseo .key-takeaways,
+.autoseo .table-of-contents {
+    writing-mode: horizontal-tb;
+    display: block;
+    clear: both;
+}
+
+.autoseo .key-takeaways h2,
+.autoseo .key-takeaways h3,
+.autoseo .table-of-contents h2,
+.autoseo .table-of-contents h3 {
+    writing-mode: horizontal-tb;
+    display: block;
+}
+
+.autoseo .key-takeaways ul,
+.autoseo .table-of-contents ul {
+    writing-mode: horizontal-tb;
+    display: block;
+}
+
+.autoseo .key-takeaways li,
+.autoseo .table-of-contents li {
+    writing-mode: horizontal-tb;
+    display: list-item;
+}
+
+.autoseo-heading-anchor {
+    color: inherit;
+    text-decoration: none;
+    font: inherit;
+    writing-mode: horizontal-tb;
+    display: inline;
+}
+
+/*
+ * Fallback body for themes that render ACF/bricks instead of the_content().
+ * Spacing only — colors and fonts stay with the theme.
+ */
+.autoseo-theme-content-fallback {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    clear: both;
+}
+
+.autoseo-theme-content-fallback > * + * {
+    margin-top: 1em;
+}
+
+.autoseo-theme-content-fallback img {
+    max-width: 100%;
+    height: auto;
+}
+
 /* Print styles - ensure infographics print nicely */
 @media print {
     .autoseo-infographic-wrapper {
